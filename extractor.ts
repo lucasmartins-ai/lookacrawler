@@ -17,6 +17,7 @@ import { BLOCKED_HEADER, BLOCKED_TOKEN, getEgressGuard } from "./egress-guard.js
 import { classifyFailure } from "./errors.js";
 import { buildCacheKey, getCachedPage, setCachedPage } from "./cache.js";
 import { recordMetric } from "./metrics.js";
+import { extractHtmlWithRust } from "./rust-extractor-bridge.js";
 
 function hasEntries(obj?: Record<string, any>): boolean {
   return Boolean(obj && Object.keys(obj).length > 0);
@@ -410,8 +411,26 @@ interface TurndownPipelineOptions {
   references?: string[];
 }
 
+const STATELESS_TURNDOWN_CACHE = new Map<string, TurndownService>();
+
 function createTurndownService(opts: TurndownPipelineOptions = {}): TurndownService {
   const { imageMode = "ignore", linkFormat = "inline", references = [] } = opts;
+  if (linkFormat !== "references") {
+    const cacheKey = `${imageMode}:${linkFormat}`;
+    const cached = STATELESS_TURNDOWN_CACHE.get(cacheKey);
+    if (cached) return cached;
+    const svc = buildTurndownService(imageMode, linkFormat, references);
+    STATELESS_TURNDOWN_CACHE.set(cacheKey, svc);
+    return svc;
+  }
+  return buildTurndownService(imageMode, linkFormat, references);
+}
+
+function buildTurndownService(
+  imageMode: ImageMode,
+  linkFormat: LinkFormat,
+  references: string[]
+): TurndownService {
   const turndownService = new TurndownService({
     headingStyle: "atx",
     codeBlockStyle: "fenced",
@@ -572,6 +591,12 @@ export function processHtmlToMarkdown(
   }
 ): string {
   const { url, cssSelector, linkFormat = "inline", imageMode = "ignore" } = options;
+
+  // Fast single-pass Rust engine via bun:ffi; falls back cleanly to TS when
+  // LOOKACRAWLER_DISABLE_RUST=1, the native library is absent, or Rust delegates.
+  const rustMarkdown = extractHtmlWithRust(rawHtml, { url, cssSelector, linkFormat, imageMode });
+  if (rustMarkdown !== null) return rustMarkdown;
+
   // Link-density pruning drops menus, but on link-heavy pages (news homepages,
   // where every headline card is an <a>) it removes the content itself and
   // returns nothing. Fall back to a fresh, unpruned parse in that case

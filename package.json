@@ -16,6 +16,7 @@
     "build:darwin-arm64": "bun scripts/build-binary.ts bun-darwin-arm64",
     "build:linux-x64": "bun scripts/build-binary.ts bun-linux-x64",
     "build:maps": "cd google-maps-scraper && go build -o maps-leads$(go env GOEXE) .",
+    "build:rust": "cargo build --release --manifest-path rust-extractor/Cargo.toml",
     "test": "bun test --timeout 20000"
   },
   "dependencies": {

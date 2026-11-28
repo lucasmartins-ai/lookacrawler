@@ -12,3 +12,4 @@ google-maps-scraper/dados/
 !.env.example
 .DS_Store
 logs/
+rust-extractor/target/
