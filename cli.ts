@@ -37,6 +37,9 @@ Commands:
   antislop "<text>"           Lint copy for AI-slop patterns (also --file <path> or stdin).
   intent "<text>"             Score buying intent of a post/comment (pt-BR + EN).
   social-lookup <url>         Public profile meta tags (Instagram, LinkedIn, X); no login.
+  leaders "<company>"         Who runs a company, from the official register: Companies House (UK)
+                              or the Receita QSA (BR). --country UK|BR, --number, --cnpj,
+                              --postcode, --site <url> (read for its number/CNPJ/postcode).
   intent-search "<query>"     Reddit buying-intent search (public .json, no key).
   watch <url|@handle>         Profile and recent posts on TikTok, Instagram, Threads, Facebook or X
                               (--platform for a bare handle, --limit N). Logged-in sites via the Chrome bridge.
@@ -708,6 +711,32 @@ async function runCli() {
     return;
   }
 
+  if (command === "leaders") {
+    const name = positionalUrls.join(" ").trim() || undefined;
+    const input = {
+      name,
+      country: getOption(args, "--country"),
+      number: getOption(args, "--number"),
+      cnpj: getOption(args, "--cnpj"),
+      postcode: getOption(args, "--postcode"),
+      site: getOption(args, "--site"),
+    };
+    const empty = ["--country", "--number", "--cnpj", "--postcode", "--site"].find((f) => args.includes(f) && !getOption(args, f));
+    if (empty) {
+      console.error(`Error: ${empty} needs a value.`);
+      process.exit(1);
+    }
+    if (!name && !input.number && !input.cnpj && !input.site) {
+      console.error("Error: 'leaders' needs a company name, --number, --cnpj or --site.");
+      process.exit(1);
+    }
+    const { findCompanyLeaders } = await import("./company-leaders.js");
+    const result = await findCompanyLeaders(input);
+    await emitJson(args, result, "Leaders output");
+    if (result.status === "invalid_input" || result.status === "unsupported_country") process.exit(2);
+    return;
+  }
+
   if (command === "social-lookup" || command === "intent-search") {
     const input = positionalUrls.join(" ");
     if (!input) {
@@ -893,6 +922,10 @@ function getPositionalArgs(args: string[], command: string): string[] {
     "--vertical",
     "--region",
     "--site",
+    "--country",
+    "--number",
+    "--cnpj",
+    "--postcode",
     "--niche",
     "--loc",
     "--out",
