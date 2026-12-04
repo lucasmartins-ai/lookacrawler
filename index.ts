@@ -637,6 +637,30 @@ Returns slopScore (0 = clean), the violations with a suggested fix each, and bas
   );
 
   server.registerTool(
+    "find_company_leaders",
+    {
+      description: `Who runs a company, read from the official register instead of a web page: Companies House (UK, public register, no key) or the Receita Federal QSA (BR, BrasilAPI then MinhaReceita).
+Returns the company record, the active officers / partners (name, display_name, role, appointed_on, source_url), how the record was tied to the input (match) and whether that tie is strong enough to address them by name (confirmed: number/CNPJ, or name plus registered postcode). name_only and site_only results are NOT confirmed. Every source attempt is listed with its error.`,
+      inputSchema: {
+        name: z.string().max(200).optional().describe("Company or trading name."),
+        country: z.enum(["UK", "BR"]).optional().describe("UK or BR; inferred from the CNPJ, number or site TLD when omitted."),
+        number: z.string().max(12).optional().describe("Companies House number (e.g. 01234567 or SC123456)."),
+        cnpj: z.string().max(20).optional().describe("CNPJ, masked or not."),
+        postcode: z.string().max(10).optional().describe("The business's UK postcode, to tell same-name companies apart."),
+        site: z.string().max(500).optional().describe("The company's own website; read once for its company number, CNPJ, postcode and named people."),
+      },
+    },
+    async (input) => {
+      try {
+        const { findCompanyLeaders } = await import("./company-leaders.js");
+        return jsonResult(await findCompanyLeaders(input));
+      } catch (error: any) {
+        return failure("Company leaders", error);
+      }
+    }
+  );
+
+  server.registerTool(
     "lookup_social_profile",
     {
       description: `Read a public Instagram, LinkedIn or X/Twitter profile from its OpenGraph meta tags (no login, no API key): name, handle, bio, followers when exposed, and a one-line summary.

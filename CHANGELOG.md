@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `leaders` (CLI) and `find_company_leaders` (MCP): who runs a company, read
+  from the official register. UK: Companies House public pages (search and
+  officers, no key, 0.6 s between requests). BR: Receita Federal partner list
+  through BrasilAPI, then MinhaReceita when it fails. Only active officers;
+  people before corporate officers, directors before secretaries. A record is
+  `confirmed` only when the company number, CNPJ or name plus postcode ties it
+  to the input. A number read from the company site confirms only when it is the
+  only one printed, the company is live, and its registered name matches the
+  input or shares a distinctive word with it or the domain and the input has
+  no distinctive word the registered name lacks (professional and charity
+  registration numbers have the same shape; a franchisee's name on the
+  franchisor's site is not the franchisor). A name-only match or names
+  read from the company site come back unconfirmed. Every source tried is listed in `attempts` with its error, so a
+  throttled register reads as `unavailable`, never as `not_found`.
+
 ### Fixed
 
 - Disk: the page cache now drops expired pages whenever any process opens it

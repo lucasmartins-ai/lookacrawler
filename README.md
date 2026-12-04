@@ -57,11 +57,12 @@ Firecrawl rows checked on 2026-11-21 against the [pricing page](https://www.fire
   - `fast`: Ultra-fast native HTTP GET with backoff. When an anti-bot page blocks it, the CLI retries in the stealth browser (`deep`); pass `--no-escalate` to stop that. The library and MCP server only escalate with `LOOKACRAWLER_AUTO_STEALTH=1`; otherwise the block is returned as an `anti_bot` failure.
   - `deep`: Headless Playwright engine launching real Google Chrome for pages that need JavaScript. Challenge pages (CAPTCHA, bot checks) are detected and reported instead of retried.
 - **Native MCP Ecosystem:**
-  - **Tools:** `extract_web_content`, `crawl_website`, `map_website`, `batch_extract_web_content`, `extract_structured_data`, `extract_contacts`, `search_places`, `discover_local_leads`, `deep_enrich_lead`, `lint_anti_slop`, `lookup_social_profile`, `search_social_intent`, `audit_company_website`, `analyze_competitors`, `generate_growth_plan`, `gtm_pipeline_run`.
+  - **Tools:** `extract_web_content`, `crawl_website`, `map_website`, `batch_extract_web_content`, `extract_structured_data`, `extract_contacts`, `search_places`, `discover_local_leads`, `deep_enrich_lead`, `lint_anti_slop`, `find_company_leaders`, `lookup_social_profile`, `search_social_intent`, `audit_company_website`, `analyze_competitors`, `generate_growth_plan`, `gtm_pipeline_run`.
   - **Resources:** Live telemetry at `crawler://metrics` and cache analytics at `crawler://cache/stats`.
   - **Prompts:** Pre-engineered templates `crawl-and-summarize` and `compare-pages`.
 - **Entity Extraction:** `contacts` pulls emails, phone numbers, WhatsApp links and social profiles; `places` returns structured Google Maps business records with formula-injection-safe CSV output.
 - **B2B Lead Discovery:** `maps` (Google Maps engine) plus `enrich`, which crawls a company's own site for verified emails, socials and decision makers.
+- **Who runs the company (official registers, no API key):** `leaders` reads the directors and partners from the register instead of a page about them: Companies House (UK, public register pages, one request every 0.6 s) and the Receita Federal partner list (BR, BrasilAPI with MinhaReceita as fallback). The company's site is read once for the company number, CNPJ or postcode it prints. Each result says how the record was tied to the input (`match`: `registry_number`, `name_and_postcode`, `name_only`, `site_only`) and whether that is strong enough to use (`confirmed`), keeps one `attempts` entry per source with its error, and never guesses emails.
 - **GTM Toolkit (no paid APIs):** `audit` (SEO + conversion checklist), `intel` (audit + Maps competitor review + deterministic growth plan), `gtm` (Maps discovery, enrichment, outreach draft written to JSONL/CSV; never sends anything), `antislop` (AI-slop copy linter), `intent` (pt-BR/EN buying-intent scorer), `social-lookup` and `intent-search` (public profile meta tags, Reddit `.json`), `daemon` (Maps scraper web-mode service).
 - **Local SQLite Caching:** Stores extracted Markdown in `crawler_cache.sqlite` to eliminate duplicate network calls.
 - **Structured JSON & Metadata Extraction:** Extracts Open Graph tags (`og:title`, `og:description`), publication dates, canonical URLs, and custom CSS selectors.
@@ -181,6 +182,8 @@ bun run cli.ts antislop "No cenário atual, uma solução revolucionária"
 bun run cli.ts intent "Procuro um sofá até R$ 2.500"
 
 # Public social lookups, no keys: profile meta tags and Reddit search
+bun run cli.ts leaders "Acme Widgets Ltd" --country UK --site https://acme.example
+bun run cli.ts leaders --cnpj 11.222.333/0001-81
 bun run cli.ts social-lookup https://www.instagram.com/example/
 bun run cli.ts intent-search "recommend a dentist Goiania" --subreddit goiania
 
