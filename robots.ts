@@ -63,7 +63,13 @@ export function normalizeRobotsPath(value: string): string {
 }
 
 /** Parse robots.txt and pick the rules that apply to `agent` (default: our token). */
-export function parseRobots(txt: string, agent = ROBOTS_PRODUCT_TOKEN): { rules: Rule[]; sitemaps: string[] } {
+/** Which group answered: one naming the agent, the `*` group, or none at all. */
+export type RobotsGroup = "specific" | "wildcard" | "none";
+
+export function parseRobots(
+  txt: string,
+  agent = ROBOTS_PRODUCT_TOKEN
+): { rules: Rule[]; sitemaps: string[]; group: RobotsGroup } {
   const groups: Array<{ agents: string[]; rules: Rule[] }> = [];
   const sitemaps: string[] = [];
   let current: { agents: string[]; rules: Rule[] } | null = null;
@@ -98,8 +104,10 @@ export function parseRobots(txt: string, agent = ROBOTS_PRODUCT_TOKEN): { rules:
 
   const token = agent.toLowerCase();
   const specific = groups.filter((g) => g.agents.includes(token));
-  const chosen = specific.length > 0 ? specific : groups.filter((g) => g.agents.includes("*"));
-  return { rules: chosen.flatMap((g) => g.rules), sitemaps };
+  const wildcard = groups.filter((g) => g.agents.includes("*"));
+  const chosen = specific.length > 0 ? specific : wildcard;
+  const group: RobotsGroup = specific.length > 0 ? "specific" : wildcard.length > 0 ? "wildcard" : "none";
+  return { rules: chosen.flatMap((g) => g.rules), sitemaps, group };
 }
 
 /** Longest matching rule wins; Allow wins a tie; no match means allowed. */
@@ -151,11 +159,17 @@ const ALLOW_ALL = (state: RobotsState): Robots => ({ state, sitemaps: [], isAllo
  *  - 429, 5xx, timeout, connection failure: RFC 9309 §2.3.1.4 says assume
  *    complete disallow, so nothing is crawled and the result says "unreachable".
  */
-export async function loadRobots(
+type RobotsFetchOptions = { timeoutMs?: number; headers?: Record<string, string>; cookies?: Record<string, string>; proxy?: string };
+
+/**
+ * Fetch `<origin>/robots.txt` as text. "none": a 4xx other than 429 (no
+ * rules). "unreachable": 429, 5xx, timeout or connection failure, which
+ * RFC 9309 §2.3.1.4 treats as complete disallow.
+ */
+export async function fetchRobotsTxt(
   origin: string,
-  options: { ignore?: boolean; timeoutMs?: number; headers?: Record<string, string>; cookies?: Record<string, string>; proxy?: string } = {}
-): Promise<Robots> {
-  if (options.ignore) return ALLOW_ALL("ignored");
+  options: RobotsFetchOptions = {}
+): Promise<{ state: "fetched" | "none" | "unreachable"; txt: string }> {
   try {
     // Same route as the crawl itself (a site reachable only through the caller's proxy).
     const txt = await fetchHtml(`${origin}/robots.txt`, {
@@ -165,12 +179,20 @@ export async function loadRobots(
       proxy: options.proxy,
       scanChallenge: false,
     });
-    return robotsFromText(origin, txt);
+    return { state: "fetched", txt };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // "HTTP 404: ..." from fetchHtml, or "Anti-Bot protection triggered: HTTP Status 503 ..." from detectAntiBot.
     const status = Number(/HTTP (?:Status )?(\d{3})/.exec(message)?.[1] || 0);
-    if (status >= 400 && status < 500 && status !== 429) return ALLOW_ALL("none");
-    return { state: "unreachable", sitemaps: [], isAllowed: () => false };
+    if (status >= 400 && status < 500 && status !== 429) return { state: "none", txt: "" };
+    return { state: "unreachable", txt: "" };
   }
+}
+
+export async function loadRobots(origin: string, options: RobotsFetchOptions & { ignore?: boolean } = {}): Promise<Robots> {
+  if (options.ignore) return ALLOW_ALL("ignored");
+  const fetched = await fetchRobotsTxt(origin, options);
+  if (fetched.state === "fetched") return robotsFromText(origin, fetched.txt);
+  if (fetched.state === "none") return ALLOW_ALL("none");
+  return { state: "unreachable", sitemaps: [], isAllowed: () => false };
 }

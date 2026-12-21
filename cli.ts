@@ -45,6 +45,9 @@ Commands:
                               (--platform for a bare handle, --limit N). Logged-in sites via the Chrome bridge.
   tiktok profile @handle      Recent videos of a public TikTok profile (yt-dlp, then a clean browser).
   tiktok trends               TikTok Creative Center trends for a region (headless browser).
+  geo analyze <file...>       AI search (GEO) report from saved ChatGPT captures: fan-out queries,
+                              cited and dropped pages, placement targets. --config <brand.json>.
+  geo bots <url|domain>       Which AI crawlers robots.txt lets in, llms.txt, --js for JS-only text.
   daemon <start|stop|status>  Manage the Maps scraper web-mode daemon (127.0.0.1 only).
   serve                       Start the MCP server (stdio or SSE HTTP transport).
   --help, -h                  Show this help text.
@@ -139,6 +142,16 @@ Options for 'tiktok':
                               published by Creative Center without login.
                               Output: {ok:true,source,items} or {ok:false,status:"blocked"|"error",reason};
                               exit code 1 when ok is false.
+
+Options for 'geo':
+  --config <file>             analyze: brand config JSON (brand, competitors, market, prompts).
+  --format <md|json>          analyze: Markdown report (default) or the JSON data.
+  --limit <n>                 analyze: rows per table (default: 15).
+  --max-age <days>            analyze: refetch pages older than this (default: 7).
+  --detail                    analyze: include the answer text of each capture.
+  --no-fetch                  analyze: report from stored pages only, no network.
+  --js                        bots: compare fast and rendered text (opens a browser).
+                              Failures print {ok:false,status,...}; exit code 1.
 
 Options for 'daemon':
   --port <n>                  Daemon port (default: 8088).
@@ -788,6 +801,40 @@ async function runCli() {
     return;
   }
 
+  if (command === "geo") {
+    const [sub, ...rest] = positionalUrls;
+    if (sub === "analyze") {
+      const { analyze } = await import("./geo/analyze.js");
+      const format = getOption(args, "--format") === "json" ? "json" : "md";
+      const result = await analyze({
+        files: rest,
+        config: getOption(args, "--config") || "",
+        format,
+        limit: Number(getOption(args, "--limit")) || undefined,
+        maxAgeDays: getOption(args, "--max-age") !== undefined ? Number(getOption(args, "--max-age")) : undefined,
+        detail: args.includes("--detail"),
+        fetch: !args.includes("--no-fetch"),
+      });
+      if (!result.ok) {
+        await emitJson(args, result, "GEO output");
+        process.exit(1);
+      }
+      // Markdown goes out raw: escaped inside JSON it costs more tokens and reads worse.
+      if (result.format === "md") await emitText(args, result.report, "GEO report");
+      else await emitJson(args, { ok: true, data: result.data, skipped: result.skipped, persistent: result.persistent }, "GEO output");
+      return;
+    }
+    if (sub === "bots" && rest[0]) {
+      const { checkAiBots } = await import("./geo/bots.js");
+      const result = await checkAiBots(rest[0], { js: args.includes("--js") });
+      await emitJson(args, result, "GEO output");
+      if (!result.ok) process.exit(1);
+      return;
+    }
+    await emitJson(args, { ok: false, status: "error", reason: "usage: lookacrawler geo analyze <file...> --config <brand.json> | geo bots <url|domain> [--js]" }, "GEO output");
+    process.exit(1);
+  }
+
   if (command === "daemon") {
     const { getMapsDaemonStatus, startMapsDaemon, stopMapsDaemon } = await import("./maps-daemon.js");
     const sub = positionalUrls[0];
@@ -936,6 +983,9 @@ function getPositionalArgs(args: string[], command: string): string[] {
     "--period",
     "--kind",
     "--platform",
+    "--config",
+    "--format",
+    "--max-age",
   ]);
 
   const positional: string[] = [];
@@ -972,6 +1022,16 @@ async function emitJson(args: string[], value: unknown, label: string): Promise<
     console.log(`${label} saved to ${outputFile}`);
   } else {
     console.log(json);
+  }
+}
+
+async function emitText(args: string[], text: string, label: string): Promise<void> {
+  const outputFile = getOption(args, "--output") || getOption(args, "-o");
+  if (outputFile) {
+    await writeFile(outputFile, text, "utf8");
+    console.log(`${label} saved to ${outputFile}`);
+  } else {
+    process.stdout.write(text);
   }
 }
 

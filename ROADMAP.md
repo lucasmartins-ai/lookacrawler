@@ -113,12 +113,14 @@ Design rules for every phase:
 
 Data sources carry a label: **free**, **own key** (the operator's credentials, no charge or a free quota) or **paid** (optional adapter, never required). "Checked" means we read the vendor's own page on the date given; "unverified" means only secondary sources so far.
 
-### Phase 10: AI search visibility, GEO/AEO (Status: SPEC)
+### Phase 10: AI search visibility, GEO/AEO (Status: IN PROGRESS)
 Spec: [`docs/specs/geo-ai-search.md`](docs/specs/geo-ai-search.md).
-- [ ] Ingest saved ChatGPT conversation JSON and HAR files into one capture format (free).
-- [ ] Fetch every retrieved and cited page, extract page features, compare cited against dropped pages.
-- [ ] AI crawler access check: robots.txt rules per AI user agent, `llms.txt`, text that only renders with JavaScript (free; agent tokens checked 2026-12-21).
-- [ ] Compact report plus the `ai-search-audit` skill.
+- [x] Capture format, brand config and local store; `geo analyze` on hand-written captures (`captures-json`).
+- [ ] Ingest saved ChatGPT conversation JSON and HAR files into that format (free; waits for one real payload).
+- [x] Fetch every retrieved and cited page, extract page features, compare cited against dropped pages.
+- [x] AI crawler access check (`geo bots`): robots.txt rules per AI user agent, `llms.txt`, text that only renders with JavaScript (free; agent tokens checked 2026-12-21).
+- [x] Compact report (Markdown or JSON), CLI command and one `geo` MCP tool.
+- [ ] Rust accelerators with parity tests and a benchmark; the `ai-search-audit` skill.
 - [ ] Later: API adapters for repeated runs (OpenAI web search, Gemini grounding; own key, docs not yet re-read) and an import of Bing Webmaster Tools AI Performance exports (free; no API reported as of early 2026, unverified).
 
 ### Phase 11: Technical and on-page SEO audit (Status: PLANNED)

@@ -34,17 +34,22 @@ MCP: one tool, `geo`, input
 `{ action: "analyze" | "bots", files?, config?, target?, format?, limit?, maxAge?, detail?, js? }`.
 `files` and `config` are paths: the model passes a path and never reads a payload.
 
-Every call prints one envelope (exit code 1 when `ok` is false):
+`analyze --format md` (the default) prints the Markdown report as plain text,
+on stdout and as the MCP tool's text: inside JSON, every newline and quote gets
+escaped, which costs tokens and reads worse. Everything else prints one
+envelope (exit code 1 when `ok` is false):
 
 ```jsonc
-{ "ok": true, "report": "...markdown..." }            // --format md (default)
-{ "ok": true, "data": { ... } }                      // --format json, minified
+{ "ok": true, "data": { ... }, "skipped": [] }       // analyze --format json
+{ "ok": true, "origin": "...", "bots": [ ... ] }     // bots
 { "ok": false, "status": "unknown_shape", "file": "...", "seenKeys": ["..."] }
 { "ok": false, "status": "error", "reason": "..." }
 ```
 
-`analyze` keeps going when one file fails: the envelope reports the good files,
-and `skipped` lists each failed file with its status.
+`analyze` keeps going when one file fails: the report covers the good files,
+and `skipped` (a "Skipped files" section in Markdown) lists each failed file
+with its status. With no files, `analyze` reports from the captures already
+stored for the brand and market.
 
 ## Inputs
 
@@ -71,6 +76,12 @@ conversation URL, reload, open the response).
 **HAR.** DevTools "Save all as HAR" after opening one or more conversations.
 One HAR can carry many conversations.
 
+**Captures JSON.** Our own format: an array of captures, or
+`{ "captures": [...] }`, with `id`, `capturedAt`, `prompt` and optional
+`model`, `answer`, `queries`, `retrieved`, `cited` (sources as `{url, title?,
+snippet?}`). Tests and hand-written captures use it, and so can other tools
+that emit it. `fixtures/geo/captures.json` is an example.
+
 Public reports name the payload keys `search_model_queries` (reportedly renamed
 `search_queries` in August 2026), `search_result_groups` and the answer's
 content references. We have not seen a real payload yet. Task 7 captures one,
@@ -83,7 +94,7 @@ interface Capture {
   id: string;                  // sha256(conversation id + assistant message id)
   engine: "chatgpt";           // later: "openai-api" | "gemini-api"
   model: string | null;        // model slug when the payload carries one
-  source: "conversation-json" | "har";
+  source: "conversation-json" | "har" | "captures-json";
   capturedAt: string;          // ISO; payload create_time, else file mtime
   market: string;              // from the brand config
   prompt: string;              // the user message
@@ -104,17 +115,29 @@ interface Source {
 A conversation with several assistant turns that searched yields one capture
 per turn. Re-ingesting the same file adds nothing (the id deduplicates).
 
+The store keys captures by brand (the config's first domain) and id, so two
+brands can track the same conversation. Page rows (`geo_page`: URL, fetch time,
+status, features, pruned text up to 200k characters, heading or list item
+texts, outbound link hosts) belong to no brand: mentions of the brand and
+competitors are counted at report time, so editing the competitor list needs no
+refetch.
+
 ## Pipeline
 
 1. **Ingest.** The adapter turns each file into captures and `geo/store.ts`
    saves them.
-2. **Collect URLs.** Cited and retrieved URLs from the captures in the run,
-   plus the brand's own URLs that appear in them and the brand homepage.
+2. **Collect URLs.** Cited and retrieved URLs from every stored capture for
+   the brand and market, the brand's own pages included. The brand homepage is
+   not fetched for features: `geo bots` covers it.
 3. **Fetch and extract.** For each URL without features newer than
    `--max-age` (default 7 days): fetch the raw HTML with `fetchDocument` (fast
    mode, egress guard, robots.txt for the `lookacrawler` token, per-domain rate
    limit), compute features, store them, drop the HTML. Concurrency is 4.
-   `--no-fetch` skips this step and reports from stored features only.
+   A redirect to another origin restarts the fetch under that origin's
+   robots.txt. Lasting failures (robots, not HTML, a 4xx other than 429) wait
+   for `--max-age` like pages do; transient ones (timeouts, 429, 5xx, anti-bot)
+   retry on the next run. `--no-fetch` skips this step and the crawler access
+   check, and reports from stored features only.
 4. **Report.** `geo/report.ts` reads the store and prints the report.
 
 Features come from raw HTML because pruning removes `<script>` (JSON-LD) and the
@@ -157,6 +180,9 @@ For a domain, `geo bots` reports:
 - robots.txt verdict for the site root and the given path, per agent token, through `parseRobots(txt, agent)`;
 - whether `/llms.txt` exists;
 - with `--js`: words from fast mode against words from deep mode for the given URL. Deep mode starts Playwright, so `--js` is opt-in.
+
+A robots.txt that cannot be fetched (429, 5xx, timeout) disallows every agent,
+as RFC 9309 says; a 4xx other than 429, or an HTML body, means no rules.
 
 Agent tokens live in `geo/bots-data.ts` with vendor, role and source. Read on
 2026-12-21:
@@ -201,7 +227,9 @@ pages to prompts only.
 ## Errors
 
 - A file with no recognizable conversation: `unknown_shape`, with the file name and up to 50 keys seen. Other files continue.
-- An invalid brand config: `error` with the validation message. Nothing runs.
+- An invalid brand config: `error` with the validation message. Nothing runs. Configs above 1 MB, and anything that is not a regular file (a directory, `/dev/zero`), are refused before reading; capture files likewise, under `LOOKACRAWLER_GEO_MAX_HAR_MB`.
+- A robots.txt that cannot be fetched blocks its pages for that run only (`robots_unreachable`, retried next run); a robots.txt that disallows the page is kept like a page, until `--max-age`.
+- The database does not open: the run reports from memory and says so (`persistent: false`, and a line at the end of the Markdown).
 - A page that fails: stored with its status, counted under "Not fetched". `geo` never loops on retries; the fetch layer's own retry applies.
 - A HAR above `LOOKACRAWLER_GEO_MAX_HAR_MB` (default 200) without the Rust library: `error` that names the limit and the build command.
 
@@ -210,6 +238,7 @@ pages to prompts only.
 - A HAR holds session cookies and `Authorization` headers. The HAR adapter reads only `response.content.text` of entries whose URL matches the conversation endpoint, decodes base64 bodies, and never reads, stores or prints request headers or cookies. The docs tell you to delete the HAR after ingest. `.gitignore` gets `*.har`.
 - Captures can carry personal data from your ChatGPT account (memory, name). They stay in the local SQLite store (`LOOKACRAWLER_DB_PATH`, `geo_*` tables, untouched by cache pruning). Reports print prompts, and answers only with `--detail`.
 - Page fetches go through `validateTargetUrl` and the egress guard, like every other command.
+- `geo` is the first MCP tool that reads local files by path. Over stdio that adds nothing: the caller already runs on the machine. Over SSE a remote client names the paths, so `config` and `files` must resolve (symlinks followed) under `LOOKACRAWLER_GEO_DIR`. A capture file outside it is listed in `skipped` and the others still run; a config outside it, or no `LOOKACRAWLER_GEO_DIR` at all, refuses the run.
 - Committed fixtures are synthetic. A real payload never enters the repository.
 
 ## Rust
@@ -218,7 +247,7 @@ Rust runs as an accelerator inside the existing `rust-extractor` crate, through
 `rust-extractor-bridge.ts`. CI, the Dockerfile and the release binaries do not
 build the crate today, so each piece keeps a TypeScript fallback.
 
-- **Page features** (`features.rs`): one `dom_query` parse reads JSON-LD and meta first, then prunes and counts. FFI symbol `extract_features_ffi(html, url, terms_json) -> json`. Fallback: `geo/features.ts` on `parseLightDocument` (exported from `extractor.ts` for this).
+- **Page features** (`features.rs`): one `dom_query` parse reads JSON-LD and meta first, then prunes and counts. FFI symbol `extract_features_ffi(html, url) -> json` (mentions are counted later, from the stored text). Fallback: `geo/features.ts` on `parseLightDocument` (exported from `extractor.ts` for this).
 - **HAR filter** (`har.rs`): streams `log.entries`, keeps matching response bodies, and drops headers while parsing. Fallback: parse the whole file under the size cap.
 
 A parity test runs both paths on every fixture and compares the JSON. It skips,
@@ -231,10 +260,11 @@ changes, removes the fallbacks).
 
 ## Testing
 
-- Fixtures in `fixtures/geo/`: `conversation-min.json` (keys from the real payload, invented values), `conversation-unknown.json`, `capture-min.har` (fake cookies and auth header, to prove they are dropped), `pages/*.html` (listicle, comparison, forum, FAQ, product, JS-only shell), `robots/*.txt`.
+- Fixtures in `fixtures/geo/`: `captures.json` (hand-written captures), `pages/*.html` (listicle, comparison, FAQ guide, product, review, JS-only shell; forum and video come from the URL), `robots/*.txt`, `golden/*.md`. Task 8 adds `conversation-min.json` (keys from the real payload, invented values), `conversation-unknown.json` and `capture-min.har` (fake cookies and auth header, to prove they are dropped).
 - Unit tests per module in `geo/*.test.ts`.
 - Report tests compare output against golden files built from hand-written captures.
-- CLI tests spawn the CLI (`test-spawn.ts` pattern) against a local fixture server. Only the test process sets `LOOKACRAWLER_ALLOW_LOCAL=1`.
+- Network steps (page fetch, robots.txt, llms.txt, fast and deep extraction) are injected, so unit tests run offline. CLI and MCP tests spawn the real entry points with `--no-fetch` and the in-memory database, and never inherit `LOOKACRAWLER_ALLOW_LOCAL`.
+- Regenerate golden files with `GEO_UPDATE_GOLDEN=1 bun test geo/report.test.ts`, then read the diff.
 - The real payload stays on your machine and feeds only the local benchmark and the end-to-end run.
 
 ## Implementation plan
@@ -244,7 +274,7 @@ hand-written captures.
 
 1. **Capture format and config.** `geo/capture.ts` (types, zod schema for the config), `examples/geo/acme.json`, `*.har` in `.gitignore`. Verify: `bun test geo/capture.test.ts`.
 2. **Store.** `geo/store.ts`: `geo_capture` and `geo_page` tables, upsert by id, query by brand and market. Verify: tests on an in-memory database.
-3. **Crawler access.** `geo/bots-data.ts`, `geo/bots.ts`, reusing `parseRobots`. Verify: tests on `fixtures/geo/robots/`; `--js` covered by one spawned test on the JS-only fixture page.
+3. **Crawler access.** `geo/bots-data.ts`, `geo/bots.ts`, reusing `parseRobots`. Verify: tests on `fixtures/geo/robots/`; `--js` covered by a unit test with injected extractors (a spawned Playwright run is too slow for the suite).
 4. **Page features (TypeScript).** Export `parseLightDocument`; write `geo/features.ts`. Verify: one test per format rule and per mention case on `fixtures/geo/pages/`.
 5. **Report.** `geo/report.ts`, Markdown and JSON. Verify: golden-file tests, including the below-10-pages case.
 6. **CLI and MCP.** `geo` in `cli.ts`, one `geo` tool in `index.ts`. Verify: spawned CLI test, MCP tool test in the style of the existing ones.

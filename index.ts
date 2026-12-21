@@ -25,7 +25,7 @@ function hasEntries(obj?: Record<string, any>): boolean {
  * registered. An McpServer instance serves exactly one transport, so the SSE
  * mode builds one per session; stdio builds a single one.
  */
-function buildMcpServer(): McpServer {
+function buildMcpServer(transport: "stdio" | "sse" = "stdio"): McpServer {
   const server = new McpServer({
     name: "lookacrawler",
     version: SERVER_VERSION,
@@ -762,6 +762,64 @@ Without login Creative Center shows only the top few rows; 'video' is served for
   );
 
   server.registerTool(
+    "geo",
+    {
+      description: `AI search (GEO/AEO) toolkit. Pass file paths, never payloads.
+action "analyze": ingest saved ChatGPT captures (files) for a brand config (config, JSON path), fetch the cited and retrieved pages, and report fan-out queries, brand status per prompt, domains, cited vs dropped page features, placement targets (third-party pages naming a competitor and not the brand) and AI crawler access. Markdown text by default; format "json" returns {ok:true, data, skipped}. With no files it reports from stored captures.
+action "bots": robots.txt verdicts per AI crawler token (OpenAI, Anthropic, Perplexity, Google, Apple), llms.txt presence, and with js:true the share of text that needs JavaScript (opens a browser).
+Failures: {ok:false, status:"unknown_shape", file, seenKeys} or {ok:false, status:"error", reason}.`,
+      inputSchema: {
+        action: z.enum(["analyze", "bots"]),
+        files: z.array(z.string().min(1).max(1000)).max(200).optional().describe("analyze: capture files (paths)."),
+        config: z.string().min(1).max(1000).optional().describe("analyze: brand config JSON path."),
+        target: z.string().min(1).max(2000).optional().describe("bots: URL or domain."),
+        format: z.enum(["md", "json"]).default("md").optional(),
+        limit: z.number().int().min(1).max(500).optional().describe("analyze: rows per table (default: 15)."),
+        maxAge: z.number().min(0).max(365).optional().describe("analyze: refetch pages older than this many days (default: 7)."),
+        detail: z.boolean().optional().describe("analyze: include answer texts."),
+        fetch: z.boolean().optional().describe("analyze: false reports from stored pages only (no network)."),
+        js: z.boolean().optional().describe("bots: compare fast and rendered text."),
+      },
+    },
+    async ({ action, files, config, target, format, limit, maxAge, detail, fetch, js }) => {
+      try {
+        if (action === "bots") {
+          if (!target) return jsonResult({ ok: false, status: "error", reason: "bots needs target" });
+          const { checkAiBots } = await import("./geo/bots.js");
+          return jsonResult(await checkAiBots(target, { js }));
+        }
+        if (!config) return jsonResult({ ok: false, status: "error", reason: "analyze needs config" });
+        // Over SSE a remote client names the paths: only files under LOOKACRAWLER_GEO_DIR.
+        const { checkPaths } = await import("./geo/files.js");
+        const access = transport === "sse" ? { mode: "confined" as const, root: process.env.LOOKACRAWLER_GEO_DIR } : { mode: "any" as const };
+        let configPath: string;
+        try {
+          [configPath] = await checkPaths([config], access);
+        } catch (error: any) {
+          return jsonResult({ ok: false, status: "error", reason: error?.message || String(error) });
+        }
+        // A refused capture file is skipped like an unreadable one; the others still run.
+        const filePaths: string[] = [];
+        const refused: Array<{ file: string; status: "error"; detail: string }> = [];
+        for (const file of files ?? []) {
+          try {
+            filePaths.push(...(await checkPaths([file], access)));
+          } catch (error: any) {
+            refused.push({ file, status: "error", detail: error?.message || String(error) });
+          }
+        }
+        const { analyze } = await import("./geo/analyze.js");
+        const result = await analyze({ files: filePaths, config: configPath, format, limit, maxAgeDays: maxAge, detail, fetch, skipped: refused });
+        if (!result.ok) return jsonResult(result);
+        if (result.format === "md") return { content: [{ type: "text" as const, text: result.report }] };
+        return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, data: result.data, skipped: result.skipped, persistent: result.persistent }) }] };
+      } catch (error: any) {
+        return failure("GEO", error);
+      }
+    }
+  );
+
+  server.registerTool(
     "audit_company_website",
     {
       description: `Audit a company website: SEO checklist score with the issues found, conversion channels (WhatsApp, phone, email, online booking, contact form), listed services, value proposition and a 0-100 digital-maturity score. Deterministic, no paid API.`,
@@ -1055,7 +1113,7 @@ async function main() {
           return;
         }
         const transport = new SSEServerTransport("/messages", res);
-        const sessionServer = buildMcpServer();
+        const sessionServer = buildMcpServer("sse");
         const sessionId = transport.sessionId;
         sessions.set(sessionId, { transport, server: sessionServer });
         // Bun's node:http never emits "close" on the response when the client

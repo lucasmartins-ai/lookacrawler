@@ -546,7 +546,7 @@ const { parse: parseHtml5, serialize: serializeHtml5 } = require("parse5") as ty
  * their implied <tbody>. parse5 (the parser jsdom uses, same options) builds the
  * spec tree first; its well-formed serialization is what linkedom then parses.
  */
-function parseLightDocument(html: string, url: string): Document {
+export function parseLightDocument(html: string, url: string): Document {
   // jsdom parses with scripting off, so a <noscript> in <head> lets its body
   // content fall through to <body>; parse5 defaults to scripting on.
   const { document } = parseHTML(serializeHtml5(parseHtml5(html, { scriptingEnabled: false })));
