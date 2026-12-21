@@ -124,7 +124,7 @@ internal links.
 | Field | How |
 |---|---|
 | `url`, `finalUrl` | requested URL, URL after redirects |
-| `status` | final HTTP status; 403/429/503 come back from `fetchDocument` as "Anti-Bot … HTTP Status NNN" and are parsed like `fetchRobotsTxt` does; else `timeout`, `blocked`, `robots`, `not_html`, `error` |
+| `status` | final HTTP status; 403/429/503 come back from `fetchDocument` as "Anti-Bot … HTTP Status NNN" and are parsed like `fetchRobotsTxt` does; else `timeout`, `blocked`, `robots`, `redirect_limit`, `error`. A non-HTML answer keeps its numeric status and has no HTML |
 | `redirects` | hops `{url, status}` in order; `redirect_limit` when more than 5 |
 | `noindex` | `meta[name=robots]` or `meta[name=googlebot]` contains `noindex`, or the `X-Robots-Tag` header does |
 | `title`, `description` | text, whitespace collapsed; description capped at 300 characters |
@@ -230,7 +230,7 @@ host print as their path; others as `host/path`, truncated to 80 characters
 - robots.txt disallows the start URL: `robots`; unreachable robots.txt:
   `robots_unreachable`. Both name `--ignore-robots` for a site the operator owns.
 - A page that fails is a record with its status. The visitor retries a 429 or
-  5xx once through `retryWithBackoff`; nothing loops.
+  5xx once, after one second; nothing loops.
 - A sitemap that fails or is not XML: listed under Scope, the run continues.
 
 ## Privacy and security
@@ -251,16 +251,16 @@ with the TypeScript path as fallback. No speed claim without the benchmark.
 
 ## Testing
 
-- `fixtures/seo/site/`: a synthetic site served by `Bun.serve` inside the test
+- `fixtures/seo/site.ts`: a synthetic site served by `Bun.serve` inside the test
   process, with `LOOKACRAWLER_ALLOW_LOCAL` set in-process as `crawler.test.ts`
-  does. It covers: an apex→www start redirect, a 301→301→200 chain, a linked
+  does. It covers: a start redirect to another origin (127.0.0.1 → localhost, standing in for apex→www), a 301→301→200 chain, a linked
   404, duplicate titles, a missing description, a canonical to another page, a
   noindex page listed in the sitemap, a pt-BR/en-GB pair with one return link
   missing, an invalid `en-UK` code, a sitemap index with an orphan page,
   JSON-LD with one broken block, and a nav-only link.
 - Unit tests per module in `seo/*.test.ts`. `checks.ts` and `report.ts` run on
   hand-built records; report output is compared against golden Markdown.
-  Regenerate with `SEO_UPDATE_GOLDEN=1 bun test seo/report.test.ts`, then read
+  Regenerate with `SEO_UPDATE_GOLDEN=1 bun test seo/audit.test.ts`, then read
   the diff.
 - `vitals.test.ts` injects the fetcher and reads a trimmed, synthetic PSI
   response, with and without field data; it asserts the key appears nowhere in
