@@ -47,6 +47,8 @@ const HREFLANG_CODE = /^(?:x-default|[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{
 const fold = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 const statusText = (s: PageStatus) => String(s);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Verb agreeing with a count: verb(1, "points", "point") is "points". */
+const verb = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 export function runChecks(input: CheckInput): Section[] {
   const ctx = context(input);
@@ -179,7 +181,7 @@ function redirects(ctx: Context): Section {
     key: "redirects",
     title: "Redirects",
     failing: chains.length,
-    summary: `${plural(chains.length, "URL")} redirect (${long} with 2 or more hops, ${limit} hit the redirect limit); ${plural(linksToRedirects, "internal link")} point at a redirect`,
+    summary: `${plural(chains.length, "URL")} ${verb(chains.length, "redirects", "redirect")} (${long} with 2 or more hops, ${limit} hit the redirect limit); ${plural(linksToRedirects, "internal link")} ${verb(linksToRedirects, "points", "point")} at a redirect`,
     notes: [],
     tables: [{ columns: ["From", "Hops", "To", "Final status", "Internal links to it"], rows }],
   };
@@ -274,7 +276,7 @@ function canonicals(ctx: Context): Section {
     key: "canonical",
     title: "Canonicals",
     failing: missing + conflicting + badTarget,
-    summary: `${missing} missing, ${conflicting} conflicting, ${elsewhere} point elsewhere (${badTarget} to a bad target or another host)`,
+    summary: `${missing} missing, ${conflicting} conflicting, ${elsewhere} ${verb(elsewhere, "points", "point")} elsewhere (${badTarget} to a bad target or another host)`,
     notes: [],
     tables: [{ columns: ["URL", "Issue", "Canonical", "Target"], rows }],
   };
@@ -380,12 +382,12 @@ function internalLinks(ctx: Context): Section {
   const variantPages = new Set([...variants.values()].flat()).size;
 
   const notes: string[] = [];
-  if (notChecked > 0) notes.push(`${plural(notChecked, "linked URL")} ${NOT_CHECKED} (past the page budget or filtered out).`);
+  if (notChecked > 0) notes.push(`${plural(notChecked, "linked URL")} ${NOT_CHECKED} (robots.txt, --include/--exclude or the page budget).`);
   return {
     key: "links",
     title: "Internal links",
     failing: broken.length + variantPages,
-    summary: `${plural(broken.length, "broken target")}; ${plural(variantPages, "page")} link to a host variant; ${weak} indexable pages have one inbound link or none`,
+    summary: `${plural(broken.length, "broken target")}; ${plural(variantPages, "page")} ${verb(variantPages, "links", "link")} to a host variant; ${plural(weak, "indexable page")} ${verb(weak, "has", "have")} one inbound link or none`,
     notes,
     tables: [
       { title: "Fewest inbound links", columns: ["URL", "Inbound links"], rows: fewest.map(({ p, n }) => [p.finalUrl, `${n}`]) },
@@ -452,7 +454,7 @@ function coverage(ctx: Context): Section {
     key: "coverage",
     title: "Sitemap coverage",
     failing: missing.length + problems.length,
-    summary: `${ctx.sitemaps.urls.length} URLs in ${plural(ctx.sitemaps.files.filter((f) => f.state === "read").length, "sitemap")}; ${missing.length} indexable crawled pages missing from them; ${plural(problems.length, "listed URL")} redirect, fail, are noindex or name another canonical`,
+    summary: `${plural(ctx.sitemaps.urls.length, "URL")} in ${plural(ctx.sitemaps.files.filter((f) => f.state === "read").length, "sitemap")}; ${plural(missing.length, "indexable crawled page")} missing from them; ${plural(problems.length, "listed URL")} with a problem (redirect, error, noindex, other canonical)`,
     notes,
     tables: [
       files,

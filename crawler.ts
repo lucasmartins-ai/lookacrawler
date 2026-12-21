@@ -262,6 +262,8 @@ export function extractHrefsFromMarkdown(markdown: string): string[] {
 export interface CrawlTarget {
   url: string;
   depth: number;
+  /** A tail URL (CrawlPagesOptions.tail): its links are not followed. */
+  tail: boolean;
   headers?: Record<string, string>;
   cookies?: Record<string, string>;
   /** robots.txt veto for redirect hops (unset with ignoreRobots). */
@@ -346,7 +348,14 @@ export async function crawlPages<T>(
 
   const target = (url: string, depth: number): CrawlTarget => {
     const trusted = new URL(url).origin === startOrigin;
-    return { url, depth, headers: trusted ? options.headers : undefined, cookies: trusted ? options.cookies : undefined, allowRedirect };
+    return {
+      url,
+      depth,
+      tail: depth === TAIL_DEPTH,
+      headers: trusted ? options.headers : undefined,
+      cookies: trusted ? options.cookies : undefined,
+      allowRedirect,
+    };
   };
 
   const crawlPage = async ({ url: currentUrl, depth }: { url: string; depth: number }): Promise<void> => {
