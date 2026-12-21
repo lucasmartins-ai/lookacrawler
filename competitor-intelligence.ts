@@ -1,12 +1,11 @@
 /**
  * Site audit + local competitor intelligence. Deterministic: no paid API, no
- * LLM. Everything is read from the page HTML (JSDOM) and from Google Maps
+ * LLM. Everything is read from the page HTML (one linkedom parse) and from Google Maps
  * listings; each competitor site is fetched once through fetchRawHtml, so the
  * SSRF / egress guard and the response cap apply.
  */
 
-import { JSDOM } from "jsdom";
-import { fetchRawHtml, processHtmlToMarkdown } from "./extractor.js";
+import { fetchRawHtml, parseLightDocument, processHtmlToMarkdown } from "./extractor.js";
 import { discoverLocalLeads, type GoogleMapsLead } from "./maps-bridge.js";
 import { parseContactsFromDocument } from "./contacts.js";
 
@@ -116,7 +115,7 @@ const meta = (doc: Document, sel: string) => doc.querySelector(sel)?.getAttribut
 
 /** Audit one page: SEO checklist, conversion channels, services, digital maturity. */
 export function auditHtml(html: string, url: string, companyName?: string): SiteAudit {
-  const doc = new JSDOM(html, { url }).window.document;
+  const doc = parseLightDocument(html, url);
   const domain = extractDomain(url, companyName);
 
   const title = text(doc.querySelector("title")) || undefined;
