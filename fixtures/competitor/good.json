@@ -1,0 +1,36 @@
+{
+  "companyName": "Studio Sorriso",
+  "websiteUrl": "https://studio.example/",
+  "domain": "studio.example",
+  "meta": {
+    "title": "Studio Sorriso | Odontologia em Goiânia",
+    "description": "Clínica odontológica em Goiânia com implantes, clareamento e ortodontia. Agende pelo WhatsApp em minutos.",
+    "ogTitle": "Studio Sorriso",
+    "h1s": [
+      "Odontologia em Goiânia"
+    ],
+    "h2s": [
+      "Nossos serviços"
+    ]
+  },
+  "conversion": {
+    "hasWhatsApp": true,
+    "whatsappLink": "5562999999999",
+    "hasPhone": true,
+    "phone": "(62) 3333-4444",
+    "hasEmail": true,
+    "email": "contato@studio.example",
+    "hasOnlineBooking": true,
+    "bookingUrl": "/agendar",
+    "hasContactForm": true
+  },
+  "services": [
+    "Implantes dentários",
+    "Clareamento a laser"
+  ],
+  "valueProposition": "Odontologia em Goiânia",
+  "seoScore": 100,
+  "seoIssues": [],
+  "digitalMaturity": 88,
+  "summaryMarkdown": "## Odontologia em Goiânia\n\n## Nossos serviços\n\n*   Implantes dentários\n*   Clareamento a laser\n\nFale no WhatsApp [1] Agendar consulta [2]\n\nTelefone: (62) 3333-4444. contato@studio.example\n\n> 🖼️ *[Imagem: Fachada]*\n\n---\n### Referências\n[1]: https://wa.me/5562999999999\n[2]: https://studio.example/agendar"
+}

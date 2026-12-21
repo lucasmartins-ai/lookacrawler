@@ -1,0 +1,35 @@
+{
+  "companyName": "Barbearia Centro",
+  "websiteUrl": "https://barbearia.example/",
+  "domain": "barbearia.example",
+  "meta": {
+    "title": "Barbearia Centro - Cortes e barba em Campinas, agende online",
+    "description": "Barbearia no centro de Campinas.\n  Cortes, barba e tratamentos. Agende seu horário online, sem fila e sem ligação.",
+    "h1s": [
+      "Barbearia Centro"
+    ],
+    "h2s": [
+      "Serviços"
+    ]
+  },
+  "conversion": {
+    "hasWhatsApp": true,
+    "whatsappLink": "5519988887777",
+    "hasPhone": false,
+    "hasEmail": false,
+    "hasOnlineBooking": true,
+    "bookingUrl": "https://booksy.com/widget/123",
+    "hasContactForm": false
+  },
+  "services": [
+    "Corte masculino",
+    "Barba completa"
+  ],
+  "valueProposition": "Barbearia Centro",
+  "seoScore": 90,
+  "seoIssues": [
+    "missing Open Graph tags"
+  ],
+  "digitalMaturity": 63,
+  "summaryMarkdown": "## Barbearia Centro\n\n## Serviços\n\nCorte\n\n*   Corte masculino\n*   Barba completa\n*   X\n\nWhatsApp [1]\n\n---\n### Referências\n[1]: https://api.whatsapp.com/send?phone=5519988887777"
+}

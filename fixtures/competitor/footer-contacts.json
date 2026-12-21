@@ -1,0 +1,41 @@
+{
+  "companyName": "Harbour Physio",
+  "websiteUrl": "https://harbour.example/",
+  "domain": "harbour.example",
+  "meta": {
+    "title": "Harbour Physio",
+    "ogDescription": "Physio clinic",
+    "h1s": [
+      "Harbour Physio"
+    ],
+    "h2s": [
+      "What we do"
+    ]
+  },
+  "conversion": {
+    "hasWhatsApp": false,
+    "hasPhone": true,
+    "phone": "+44 113 234 5678",
+    "hasEmail": true,
+    "email": "hello@harbour.example",
+    "hasOnlineBooking": false,
+    "hasContactForm": false
+  },
+  "services": [
+    "Sports massage",
+    "Back pain clinic",
+    "Post-surgery rehab"
+  ],
+  "valueProposition": "Harbour Physio",
+  "seoScore": 55,
+  "seoIssues": [
+    "title length 14 (aim for 20-65)",
+    "missing meta description",
+    "missing canonical link",
+    "missing viewport meta (not mobile-ready)",
+    "no JSON-LD structured data",
+    "more than 20% of images lack alt text"
+  ],
+  "digitalMaturity": 38,
+  "summaryMarkdown": "## What we do\n\n### Sports massage\n\n### Back pain clinic\n\n#### Post-surgery rehab\n\n> 🖼️ *[Imagem: Clinic room]*"
+}
