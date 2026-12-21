@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditHtml } from "./competitor-intelligence.js";
@@ -15,6 +15,18 @@ const PAGES: Array<[string, string]> = [
 ];
 
 describe("auditHtml golden files", () => {
+  // summaryMarkdown comes from extractPage, which uses the native Rust converter
+  // whenever rust-extractor/target holds a build. The goldens pin the TypeScript one.
+  let prev: string | undefined;
+  beforeAll(() => {
+    prev = process.env.LOOKACRAWLER_DISABLE_RUST;
+    process.env.LOOKACRAWLER_DISABLE_RUST = "1";
+  });
+  afterAll(() => {
+    if (prev === undefined) delete process.env.LOOKACRAWLER_DISABLE_RUST;
+    else process.env.LOOKACRAWLER_DISABLE_RUST = prev;
+  });
+
   for (const [name, url] of PAGES) {
     test(name, () => {
       const html = readFileSync(join(DIR, `${name}.html`), "utf8");
