@@ -1,0 +1,36 @@
+{
+  "companyName": "bare.example",
+  "websiteUrl": "http://bare.example/",
+  "domain": "bare.example",
+  "meta": {
+    "h1s": [
+      "A",
+      "B"
+    ],
+    "h2s": []
+  },
+  "conversion": {
+    "hasWhatsApp": false,
+    "hasPhone": false,
+    "hasEmail": false,
+    "hasOnlineBooking": false,
+    "hasContactForm": false
+  },
+  "services": [],
+  "valueProposition": "A",
+  "seoScore": 15,
+  "seoIssues": [
+    "missing <title>",
+    "missing meta description",
+    "2 <h1> tags (use one)",
+    "no <h2> headings",
+    "missing Open Graph tags",
+    "missing canonical link",
+    "missing <html lang>",
+    "missing viewport meta (not mobile-ready)",
+    "no JSON-LD structured data",
+    "not served over https"
+  ],
+  "digitalMaturity": 0,
+  "summaryMarkdown": "Welcome\n\n## A\n\n## B"
+}

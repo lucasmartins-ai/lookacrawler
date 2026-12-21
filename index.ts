@@ -820,9 +820,48 @@ Failures: {ok:false, status:"unknown_shape", file, seenKeys} or {ok:false, statu
   );
 
   server.registerTool(
+    "seo",
+    {
+      description: `Technical and on-page SEO toolkit. Inputs are URLs and numbers; nothing is stored.
+action "audit": crawl one host from url (start redirects followed under each origin's robots.txt, sitemaps from robots.txt or /sitemap.xml) and report status codes, redirect chains, titles, meta descriptions, H1, canonicals, noindex and Googlebot blocks, hreflang pairs, internal links and orphan pages, sitemap coverage and schema.org types. maxPages default 100 (max 1000), maxDepth default 5.
+action "vitals": Core Web Vitals for url from the PageSpeed Insights API, field data (URL and origin) apart from lab data. Uses LOOKACRAWLER_PAGESPEED_KEY when set.
+Markdown text by default; format "json" returns {ok:true, data}. Failures: {ok:false, status:"robots"|"robots_unreachable"|<failure status>, reason}.`,
+      inputSchema: {
+        action: z.enum(["audit", "vitals"]),
+        url: z.string().url().max(2000).describe("Start URL (audit) or page URL (vitals)."),
+        maxPages: z.number().int().min(1).max(1000).optional().describe("audit: page budget (default: 100)."),
+        maxDepth: z.number().int().min(0).max(20).optional().describe("audit: link depth (default: 5)."),
+        include: z.array(z.string().min(1).max(200)).max(20).optional().describe("audit: crawl only URLs containing one of these (* is a wildcard)."),
+        exclude: z.array(z.string().min(1).max(200)).max(20).optional().describe("audit: skip URLs containing one of these."),
+        ignoreRobots: z.boolean().optional().describe("audit: skip robots.txt rules on the start host and its www twin (other hosts are still asked); only for a site you own."),
+        strategy: z.enum(["mobile", "desktop"]).default("mobile").optional().describe("vitals: device (default: mobile)."),
+        format: z.enum(["md", "json"]).default("md").optional(),
+        limit: z.number().int().min(1).max(500).optional().describe("audit: rows per table (default: 15)."),
+      },
+    },
+    async ({ action, url, maxPages, maxDepth, include, exclude, ignoreRobots, strategy, format, limit }) => {
+      try {
+        if (action === "vitals") {
+          const { runVitals, renderVitalsMarkdown } = await import("./seo/vitals.js");
+          const result = await runVitals({ url, strategy });
+          if (!result.ok || format === "json") return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+          return { content: [{ type: "text" as const, text: renderVitalsMarkdown(result.data) }] };
+        }
+        const { runSeoAudit } = await import("./seo/audit.js");
+        const { renderAuditMarkdown } = await import("./seo/report.js");
+        const result = await runSeoAudit({ url, maxPages, maxDepth, include, exclude, ignoreRobots, limit });
+        if (!result.ok || format === "json") return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+        return { content: [{ type: "text" as const, text: renderAuditMarkdown(result.data) }] };
+      } catch (error: any) {
+        return failure("SEO", error);
+      }
+    }
+  );
+
+  server.registerTool(
     "audit_company_website",
     {
-      description: `Audit a company website: SEO checklist score with the issues found, conversion channels (WhatsApp, phone, email, online booking, contact form), listed services, value proposition and a 0-100 digital-maturity score. Deterministic, no paid API.`,
+      description: `Audit one page of a company website (for a whole-site SEO crawl use the seo tool): SEO checklist score with the issues found, conversion channels (WhatsApp, phone, email, online booking, contact form), listed services, value proposition and a 0-100 digital-maturity score. Deterministic, no paid API.`,
       inputSchema: {
         url: z.string().url().describe("Website to audit."),
         company_name: z.string().max(200).optional().describe("Company name (default: taken from the page title)."),

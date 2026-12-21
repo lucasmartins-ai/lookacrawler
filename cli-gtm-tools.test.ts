@@ -84,7 +84,7 @@ describe("MCP: new tools", () => {
 
   test("registers the tools and lint_anti_slop works", async () => {
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ["lint_anti_slop", "lookup_social_profile", "search_social_intent", "audit_company_website", "analyze_competitors", "generate_growth_plan", "gtm_pipeline_run", "tiktok_profile", "tiktok_trends"]) {
+    for (const n of ["lint_anti_slop", "lookup_social_profile", "search_social_intent", "audit_company_website", "analyze_competitors", "generate_growth_plan", "gtm_pipeline_run", "tiktok_profile", "tiktok_trends", "geo", "seo"]) {
       expect(names).toContain(n);
     }
     const res: any = await client.callTool({ name: "lint_anti_slop", arguments: { text: "Uma solução revolucionária.", language: "pt" } });

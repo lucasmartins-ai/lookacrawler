@@ -1,14 +1,14 @@
 /**
  * Site audit + local competitor intelligence. Deterministic: no paid API, no
- * LLM. Everything is read from the page HTML (JSDOM) and from Google Maps
+ * LLM. Everything is read from the page HTML (one linkedom parse) and from Google Maps
  * listings; each competitor site is fetched once through fetchRawHtml, so the
  * SSRF / egress guard and the response cap apply.
  */
 
-import { JSDOM } from "jsdom";
-import { fetchRawHtml, processHtmlToMarkdown } from "./extractor.js";
+import { fetchRawHtml, parseLightDocument, processHtmlToMarkdown } from "./extractor.js";
 import { discoverLocalLeads, type GoogleMapsLead } from "./maps-bridge.js";
 import { parseContactsFromDocument } from "./contacts.js";
+import { inRange, readHead, SEO_LIMITS } from "./seo/page.js";
 
 export type Locale = "pt" | "en";
 
@@ -112,17 +112,18 @@ const SERVICES_HEADING = /servi[cç]os|services|tratamentos|especialidades|solu[
 const TRACKING = /googletagmanager\.com|google-analytics\.com|gtag\(|connect\.facebook\.net|fbq\(|plausible\.io|hotjar\.com|clarity\.ms/i;
 
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() || "";
-const meta = (doc: Document, sel: string) => doc.querySelector(sel)?.getAttribute("content")?.trim() || undefined;
 
 /** Audit one page: SEO checklist, conversion channels, services, digital maturity. */
 export function auditHtml(html: string, url: string, companyName?: string): SiteAudit {
-  const doc = new JSDOM(html, { url }).window.document;
+  const doc = parseLightDocument(html, url);
   const domain = extractDomain(url, companyName);
 
-  const title = text(doc.querySelector("title")) || undefined;
-  const description = meta(doc, 'meta[name="description"]');
-  const ogTitle = meta(doc, 'meta[property="og:title"]');
-  const ogDescription = meta(doc, 'meta[property="og:description"]');
+  // Same head reader as `seo audit`, so both report the same title and description.
+  const head = readHead(doc);
+  const title = head.title ?? undefined;
+  const description = head.description ?? undefined;
+  const ogTitle = head.ogTitle ?? undefined;
+  const ogDescription = head.ogDescription ?? undefined;
   const uniq = (sel: string, max: number) => [...new Set(Array.from(doc.querySelectorAll(sel), (e) => text(e).slice(0, 120)).filter(Boolean))].slice(0, max);
   const h1s = uniq("h1", 5);
   const h2s = uniq("h2", 8);
@@ -174,25 +175,25 @@ export function auditHtml(html: string, url: string, companyName?: string): Site
   let seo = 0;
   const check = (ok: boolean, pts: number, issue: string) => (ok ? (seo += pts) : issues.push(issue));
   check(!!title, 10, "missing <title>");
-  check(!title || (title.length >= 20 && title.length <= 65), 5, `title length ${title?.length} (aim for 20-65)`);
+  check(!title || inRange(title.length, SEO_LIMITS.title), 5, `title length ${title?.length} (aim for ${SEO_LIMITS.title.join("-")})`);
   check(!!description, 10, "missing meta description");
-  check(!description || (description.length >= 70 && description.length <= 165), 5, `meta description length ${description?.length} (aim for 70-165)`);
+  check(!description || inRange(description.length, SEO_LIMITS.description), 5, `meta description length ${description?.length} (aim for ${SEO_LIMITS.description.join("-")})`);
   check(h1s.length === 1, 10, h1s.length === 0 ? "missing <h1>" : `${h1s.length} <h1> tags (use one)`);
   check(h2s.length > 0, 5, "no <h2> headings");
   check(!!(ogTitle || ogDescription), 10, "missing Open Graph tags");
-  check(!!doc.querySelector('link[rel="canonical"]'), 5, "missing canonical link");
-  check(!!doc.documentElement.getAttribute("lang"), 5, "missing <html lang>");
-  check(!!doc.querySelector('meta[name="viewport"]'), 10, "missing viewport meta (not mobile-ready)");
-  check(doc.querySelector('script[type="application/ld+json"]') !== null, 10, "no JSON-LD structured data");
+  check(head.canonicals.length > 0, 5, "missing canonical link");
+  check(!!head.lang, 5, "missing <html lang>");
+  check(head.viewport, 10, "missing viewport meta (not mobile-ready)");
+  check(head.jsonLd > 0, 10, "no JSON-LD structured data");
   const imgs = Array.from(doc.querySelectorAll("img"));
   check(imgs.length === 0 || imgs.filter((i) => i.getAttribute("alt")?.trim()).length / imgs.length >= 0.8, 5, "more than 20% of images lack alt text");
   check(url.startsWith("https://"), 10, "not served over https");
 
   const signals = [
     url.startsWith("https://"),
-    !!doc.querySelector('meta[name="viewport"]'),
+    head.viewport,
     TRACKING.test(html),
-    doc.querySelector('script[type="application/ld+json"]') !== null,
+    head.jsonLd > 0,
     hasOnlineBooking,
     contacts.whatsapps.length > 0,
     hasContactForm,

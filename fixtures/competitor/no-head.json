@@ -1,0 +1,36 @@
+{
+  "companyName": "Oficina do Zé",
+  "websiteUrl": "https://oficina.example/",
+  "domain": "oficina.example",
+  "meta": {
+    "title": "Oficina do Zé",
+    "description": "Oficina mecânica.",
+    "h1s": [
+      "Oficina"
+    ],
+    "h2s": []
+  },
+  "conversion": {
+    "hasWhatsApp": false,
+    "hasPhone": true,
+    "phone": "(11) 98888-7777",
+    "hasEmail": false,
+    "hasOnlineBooking": true,
+    "bookingUrl": "/agendamento",
+    "hasContactForm": false
+  },
+  "services": [],
+  "valueProposition": "Oficina",
+  "seoScore": 50,
+  "seoIssues": [
+    "title length 13 (aim for 20-65)",
+    "meta description length 17 (aim for 70-165)",
+    "no <h2> headings",
+    "missing Open Graph tags",
+    "missing <html lang>",
+    "missing viewport meta (not mobile-ready)",
+    "no JSON-LD structured data"
+  ],
+  "digitalMaturity": 25,
+  "summaryMarkdown": "Fone (11) 98888-7777\n\nMarque sua revisão [1]\n\n---\n### Referências\n[1]: https://oficina.example/agendamento"
+}

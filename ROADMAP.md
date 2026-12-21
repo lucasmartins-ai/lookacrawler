@@ -23,7 +23,11 @@ Phase 1: Setup & Protocol Core [COMPLETED]
    │
     ├── Phase 8: Structured JSON Schema & Batch Extraction [COMPLETED]
     │
-    └── Phase 9: CLI Interface & Docker Packaging [COMPLETED]
+    ├── Phase 9: CLI Interface & Docker Packaging [COMPLETED]
+    │
+    ├── Phase 10: AI search visibility, GEO/AEO [IN PROGRESS]
+    │
+    └── Phase 11: Technical and on-page SEO audit [COMPLETED]
 ```
 
 ---
@@ -123,10 +127,12 @@ Spec: [`docs/specs/geo-ai-search.md`](docs/specs/geo-ai-search.md).
 - [ ] Rust accelerators with parity tests and a benchmark; the `ai-search-audit` skill.
 - [ ] Later: API adapters for repeated runs (OpenAI web search, Gemini grounding; own key, docs not yet re-read) and an import of Bing Webmaster Tools AI Performance exports (free; no API reported as of early 2026, unverified).
 
-### Phase 11: Technical and on-page SEO audit (Status: PLANNED)
-- [ ] Extend `audit` to a site crawl through `crawlWebsite`: titles, meta descriptions, canonicals, hreflang pairs (pt-BR/en-GB sites), status codes, redirect chains, internal links and orphan pages, sitemap coverage, schema.org types (free).
-- [ ] Move `competitor-intelligence.ts` off JSDOM onto the shared page-features pass from Phase 10.
-- [ ] Core Web Vitals through the PageSpeed Insights API (own key; not re-checked).
+### Phase 11: Technical and on-page SEO audit (Status: COMPLETED 2026-12-21)
+Spec: [`docs/specs/seo-audit.md`](docs/specs/seo-audit.md).
+- [x] `seo audit <url>`: a site crawl on the shared `crawlPages` engine (the one `crawlWebsite` now wraps) checks titles, meta descriptions, H1, canonicals, noindex and Googlebot blocks, hreflang pairs, status codes, redirect chains, internal links and orphan pages, sitemap coverage and schema.org types (free). `audit <url>` keeps its one-page JSON for `intel` and `growth-planner`.
+- [x] `competitor-intelligence.ts` parses with linkedom and reads the head through `seo/page.ts`; golden files pinned the output before the move. `crawler.ts` and `contacts.ts` still use JSDOM.
+- [x] `seo vitals <url>`: Core Web Vitals through the PageSpeed Insights API, field and lab data apart (own key in `LOOKACRAWLER_PAGESPEED_KEY`; checked 2026-12-21). A keyless call answered HTTP 429 with a daily quota of 0 that day, so in practice the key is required. Google says it will stop returning Chrome UX Report field data in PSI, with no date; the CrUX API is the replacement.
+- [ ] Later: the CrUX API adapter when PSI drops field data, and a store for run-over-run diffs (new 404s, lost pages).
 
 ### Phase 12: Keyword and demand research (Status: PLANNED)
 - [ ] Google Search Console API for the operator's own sites: queries, impressions, clicks, average position (own key; not re-checked).

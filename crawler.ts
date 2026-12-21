@@ -2,7 +2,7 @@ import { JSDOM } from "jsdom";
 import { extractFast, extractDeep, type LinkFormat, type ImageMode } from "./extractor.js";
 import { validateTargetUrl } from "./security.js";
 import { fetchHtml } from "./extractor.js";
-import { loadRobots, type RobotsState } from "./robots.js";
+import { loadRobots, type Robots, type RobotsState } from "./robots.js";
 
 export interface DiscoveredUrl {
   url: string;
@@ -258,28 +258,64 @@ export function extractHrefsFromMarkdown(markdown: string): string[] {
   return hrefs;
 }
 
-/**
- * Perform autonomous, recursive website crawling with depth boundaries, regex route filtering, and token accounting.
- */
-export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlWebsiteResult> {
-  const startUrl = options.startUrl || options.url;
-  if (!startUrl) {
-    throw new Error("Missing startUrl for crawler");
-  }
-  const {
-    maxDepth = 2,
-    maxPages = 10,
-    concurrency = 3,
-    includePatterns = [],
-    excludePatterns = [],
-    mode = "fast",
-    linkFormat,
-    imageMode,
-    proxy,
-    timeoutMs = 15000,
-    ignoreRobots = false,
-  } = options;
+/** One page for a crawlPages visitor. Credentials are set only on the start origin. */
+export interface CrawlTarget {
+  url: string;
+  depth: number;
+  /** A tail URL (CrawlPagesOptions.tail): its links are not followed. */
+  tail: boolean;
+  /** Whether the engine will queue this page's links (depth and queue budget, read at call time). */
+  wantLinks: () => boolean;
+  headers?: Record<string, string>;
+  cookies?: Record<string, string>;
+  /** robots.txt veto for redirect hops (unset with ignoreRobots). */
+  allowRedirect?: (url: string) => boolean;
+}
 
+export interface CrawlVisit<T> {
+  page: T;
+  /** Raw hrefs found on the page; the engine resolves, filters and queues them. */
+  links: string[];
+  /** URL after redirects, marked visited so a later link to it is not fetched again. */
+  finalUrl?: string;
+}
+
+export interface CrawlPagesOptions {
+  startUrl: string;
+  maxDepth: number;
+  maxPages: number;
+  concurrency: number;
+  includePatterns?: string[];
+  excludePatterns?: string[];
+  headers?: Record<string, string>;
+  cookies?: Record<string, string>;
+  proxy?: string;
+  ignoreRobots?: boolean;
+  /** Robots already loaded for the start origin; fetched here when absent. */
+  robots?: Robots;
+  /** URLs visited once the link crawl drains, while budget is left; their links are not followed. */
+  tail?: string[];
+}
+
+export interface CrawlPagesResult<T> {
+  results: T[];
+  robots: RobotsState;
+  skippedByRobots: string[];
+  /** True when queued or tail URLs were left unvisited because maxPages was reached. */
+  budgetHit: boolean;
+}
+
+/**
+ * The crawl engine: queue, robots check, include/exclude filters, visited set
+ * and worker pool. `visit` fetches one page and returns its record and links;
+ * `fail` turns a thrown error into a record.
+ */
+export async function crawlPages<T>(
+  options: CrawlPagesOptions,
+  visit: (target: CrawlTarget) => Promise<CrawlVisit<T>>,
+  fail: (target: CrawlTarget, error: unknown) => T
+): Promise<CrawlPagesResult<T>> {
+  const { startUrl, maxDepth, maxPages, concurrency, includePatterns = [], excludePatterns = [], ignoreRobots = false } = options;
   await validateTargetUrl(startUrl);
   const targetHost = new URL(startUrl).hostname;
   // Same host is enough to crawl a page, but credentials go only to the exact
@@ -287,7 +323,9 @@ export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlW
   const startOrigin = new URL(startUrl).origin;
 
   const passesFilter = makeUrlFilter(targetHost, includePatterns, excludePatterns);
-  const robots = await loadRobots(startOrigin, { ignore: ignoreRobots, headers: options.headers, cookies: options.cookies, proxy });
+  const robots =
+    options.robots ??
+    (await loadRobots(startOrigin, { ignore: ignoreRobots, headers: options.headers, cookies: options.cookies, proxy: options.proxy }));
   // Fast mode checks each redirect hop too; deep mode's browser follows redirects on its own.
   const allowRedirect = ignoreRobots ? undefined : robots.isAllowed;
   const skippedByRobots = new Set<string>();
@@ -302,111 +340,91 @@ export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlW
 
   const queue: Array<{ url: string; depth: number }> = [];
   const visited = new Set<string>([startUrl]);
-  const pages: CrawledPage[] = [];
+  const results: T[] = [];
   // The start URL is the caller's choice, so only robots (not the include/exclude filters) can veto it.
   if (robots.isAllowed(startUrl)) queue.push({ url: startUrl, depth: 0 });
   else skippedByRobots.add(startUrl);
+  const tail = [...(options.tail ?? [])];
+  // Tail pages are fetched but never expand the crawl.
+  const TAIL_DEPTH = -1;
+
+  const target = (url: string, depth: number): CrawlTarget => {
+    const trusted = new URL(url).origin === startOrigin;
+    return {
+      url,
+      depth,
+      tail: depth === TAIL_DEPTH,
+      // The visited page is not in results yet, hence the + 1.
+      wantLinks: () => depth !== TAIL_DEPTH && depth < maxDepth && results.length + 1 + queue.length < maxPages * 2,
+      headers: trusted ? options.headers : undefined,
+      cookies: trusted ? options.cookies : undefined,
+      allowRedirect,
+    };
+  };
 
   const crawlPage = async ({ url: currentUrl, depth }: { url: string; depth: number }): Promise<void> => {
+    const item = target(currentUrl, depth);
+    let visitResult: CrawlVisit<T>;
     try {
-      const trusted = new URL(currentUrl).origin === startOrigin;
-      const headers = trusted ? options.headers : undefined;
-      const cookies = trusted ? options.cookies : undefined;
-      let markdown: string;
-      if (mode === "deep") {
-        markdown = await extractDeep({
-          url: currentUrl,
-          timeoutMs,
-          headers,
-          cookies,
-          proxy,
-          linkFormat,
-          imageMode,
-        });
-      } else {
-        markdown = await extractFast({
-          url: currentUrl,
-          timeoutMs,
-          headers,
-          cookies,
-          proxy,
-          linkFormat,
-          imageMode,
-          allowRedirect,
-        });
-      }
-
-      const charCount = markdown.length;
-      const estimatedTokens = Math.ceil(charCount / 4);
-
-      pages.push({
-        url: currentUrl,
-        depth,
-        markdown,
-        charCount,
-        estimatedTokens,
-      });
-
-      // If depth allows, discover outgoing links from this page
-      if (depth < maxDepth && pages.length + queue.length < maxPages * 2) {
-        try {
-          // Reuse the markdown we already have instead of re-fetching the
-          // page. A second fetchHtml doubles the traffic and, in `deep`
-          // mode, returns raw SPA markup with an empty <div id="root">, so
-          // link discovery silently found nothing and the crawl stopped.
-          // The rendered markdown carries every href the browser saw.
-          let hrefs = extractHrefsFromMarkdown(markdown);
-          if (hrefs.length === 0 && linkFormat === "strip") {
-            // `strip` removes URLs by design; the page may still be worth
-            // one extra fetch if it has no other way to expose its links.
-            const html = await fetchHtml(currentUrl, { timeoutMs: 5000, headers, cookies, proxy, allowRedirect });
-            const dom = new JSDOM(html, { url: currentUrl });
-            hrefs = Array.from(dom.window.document.querySelectorAll("a[href]"))
-              .map((a) => a.getAttribute("href") || "");
-          }
-
-          for (const href of hrefs) {
-            if (!href) continue;
-            try {
-              const resolved = new URL(href, currentUrl);
-              resolved.hash = "";
-              const normalizedUrl = resolved.toString();
-
-              if (!visited.has(normalizedUrl) && isUrlAllowed(normalizedUrl)) {
-                visited.add(normalizedUrl);
-                queue.push({ url: normalizedUrl, depth: depth + 1 });
-              }
-            } catch {
-              /* skip */
-            }
-          }
-        } catch {
-          /* link discovery error ignored */
-        }
-      }
-    } catch (err: any) {
-      pages.push({
-        url: currentUrl,
-        depth,
-        markdown: "",
-        charCount: 0,
-        estimatedTokens: 0,
-        error: err.message || String(err),
-      });
+      visitResult = await visit(item);
+    } catch (err) {
+      results.push(fail(item, err));
+      return;
     }
+    results.push(visitResult.page);
+    if (visitResult.finalUrl) visited.add(visitResult.finalUrl);
+    if (depth === TAIL_DEPTH || depth >= maxDepth || results.length + queue.length >= maxPages * 2) return;
+    for (const href of visitResult.links) {
+      if (!href) continue;
+      try {
+        const resolved = new URL(href, currentUrl);
+        resolved.hash = "";
+        const normalizedUrl = resolved.toString();
+        if (!visited.has(normalizedUrl) && isUrlAllowed(normalizedUrl)) {
+          visited.add(normalizedUrl);
+          queue.push({ url: normalizedUrl, depth: depth + 1 });
+        }
+      } catch {
+        /* skip */
+      }
+    }
+  };
+
+  /** Next tail URL not yet visited and allowed, or undefined. */
+  const nextTail = (): { url: string; depth: number } | undefined => {
+    while (tail.length > 0) {
+      let url: string;
+      try {
+        const resolved = new URL(tail.shift()!);
+        resolved.hash = "";
+        url = resolved.toString();
+      } catch {
+        continue;
+      }
+      if (visited.has(url) || !isUrlAllowed(url)) continue;
+      visited.add(url);
+      return { url, depth: TAIL_DEPTH };
+    }
+    return undefined;
   };
 
   // Worker pool: a slot is refilled as soon as its page finishes. Fixed-size
   // waves (`Promise.all` per batch) left every slot idle until the slowest page
-  // of the batch returned.
+  // of the batch returned. Tail URLs start only once the link crawl is drained.
   let inFlight = 0;
+  // Link-crawl pages still running can queue more links, so the tail waits for them.
+  let linkPagesInFlight = 0;
   await new Promise<void>((resolve) => {
     const pump = () => {
-      while (inFlight < concurrency && queue.length > 0 && pages.length + inFlight < maxPages) {
-        const item = queue.shift()!;
+      while (inFlight < concurrency && results.length + inFlight < maxPages) {
+        const item = queue.length > 0 ? queue.shift()! : linkPagesInFlight === 0 ? nextTail() : undefined;
+        if (!item) break;
+        const isLinkPage = item.depth !== TAIL_DEPTH;
         inFlight++;
+        if (isLinkPage) linkPagesInFlight++;
         crawlPage(item).finally(() => {
           inFlight--;
+          if (isLinkPage) linkPagesInFlight--;
           pump();
         });
       }
@@ -415,14 +433,82 @@ export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlW
     pump();
   });
 
-  const totalEstimatedTokens = pages.reduce((sum, p) => sum + p.estimatedTokens, 0);
+  return {
+    results,
+    robots: robots.state,
+    skippedByRobots: Array.from(skippedByRobots),
+    budgetHit: queue.length > 0 || nextTail() !== undefined,
+  };
+}
+
+/**
+ * Perform autonomous, recursive website crawling with depth boundaries, regex route filtering, and token accounting.
+ */
+export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlWebsiteResult> {
+  const startUrl = options.startUrl || options.url;
+  if (!startUrl) {
+    throw new Error("Missing startUrl for crawler");
+  }
+  const { maxDepth = 2, maxPages = 10, concurrency = 3, mode = "fast", linkFormat, imageMode, proxy, timeoutMs = 15000 } = options;
+
+  const crawl = await crawlPages<CrawledPage>(
+    {
+      startUrl,
+      maxDepth,
+      maxPages,
+      concurrency,
+      includePatterns: options.includePatterns,
+      excludePatterns: options.excludePatterns,
+      headers: options.headers,
+      cookies: options.cookies,
+      proxy,
+      ignoreRobots: options.ignoreRobots,
+    },
+    async ({ url: currentUrl, depth, headers, cookies, allowRedirect, wantLinks }) => {
+      const markdown =
+        mode === "deep"
+          ? await extractDeep({ url: currentUrl, timeoutMs, headers, cookies, proxy, linkFormat, imageMode })
+          : await extractFast({ url: currentUrl, timeoutMs, headers, cookies, proxy, linkFormat, imageMode, allowRedirect });
+      const charCount = markdown.length;
+      const page: CrawledPage = { url: currentUrl, depth, markdown, charCount, estimatedTokens: Math.ceil(charCount / 4) };
+      // Same gate as before the crawlPages refactor: no extra link fetch once the queue is full.
+      if (!wantLinks()) return { page, links: [] };
+      let links: string[] = [];
+      try {
+        // Reuse the markdown we already have instead of re-fetching the
+        // page. A second fetchHtml doubles the traffic and, in `deep`
+        // mode, returns raw SPA markup with an empty <div id="root">, so
+        // link discovery silently found nothing and the crawl stopped.
+        // The rendered markdown carries every href the browser saw.
+        links = extractHrefsFromMarkdown(markdown);
+        if (links.length === 0 && linkFormat === "strip") {
+          // `strip` removes URLs by design; the page may still be worth
+          // one extra fetch if it has no other way to expose its links.
+          const html = await fetchHtml(currentUrl, { timeoutMs: 5000, headers, cookies, proxy, allowRedirect });
+          const dom = new JSDOM(html, { url: currentUrl });
+          links = Array.from(dom.window.document.querySelectorAll("a[href]")).map((a) => a.getAttribute("href") || "");
+        }
+      } catch {
+        /* link discovery error ignored */
+      }
+      return { page, links };
+    },
+    ({ url, depth }, err: any) => ({
+      url,
+      depth,
+      markdown: "",
+      charCount: 0,
+      estimatedTokens: 0,
+      error: err?.message || String(err),
+    })
+  );
 
   return {
     startUrl,
-    totalPagesCrawled: pages.length,
-    totalEstimatedTokens,
-    pages,
-    robots: robots.state,
-    skippedByRobots: Array.from(skippedByRobots),
+    totalPagesCrawled: crawl.results.length,
+    totalEstimatedTokens: crawl.results.reduce((sum, p) => sum + p.estimatedTokens, 0),
+    pages: crawl.results,
+    robots: crawl.robots,
+    skippedByRobots: crawl.skippedByRobots,
   };
 }

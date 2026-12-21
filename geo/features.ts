@@ -58,7 +58,15 @@ const REVIEW_WORDS = ["review", "reviews", "avaliação", "análise"];
 const WORD = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 
 export function extractPage(html: string, url: string): PageExtract {
-  const doc = parseLightDocument(html, url);
+  return extractPageFromDocument(parseLightDocument(html, url), url);
+}
+
+/**
+ * Same as extractPage on a document already parsed with parseLightDocument.
+ * It removes script, style, nav, footer and the other PRUNE tags from `doc`,
+ * so read anything else you need from it first.
+ */
+export function extractPageFromDocument(doc: Document, url: string): PageExtract {
   const ld = readJsonLd(doc);
   const metas = Array.from(doc.querySelectorAll("meta"));
   const meta = (attr: "name" | "property", key: string) =>
@@ -224,7 +232,7 @@ const BLOCK_TAGS = new Set([
 ]);
 
 /** Text with a space at every block boundary: textContent glues "<li>a</li><li>b</li>" into "ab". */
-function blockText(root: Element | null | undefined): string {
+export function blockText(root: Element | null | undefined): string {
   if (!root) return "";
   const parts: string[] = [];
   const stack: Array<Node | " "> = [root];
