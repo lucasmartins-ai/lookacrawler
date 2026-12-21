@@ -62,6 +62,11 @@ export interface HeadFields {
   jsonLdErrors: number;
 }
 
+/** Title and meta description lengths, in characters; `audit`'s checklist uses the same. */
+export const SEO_LIMITS = { title: [20, 65], description: [70, 165] } as const;
+
+export const inRange = (n: number, [min, max]: readonly [number, number]) => n >= min && n <= max;
+
 const LINK_CAP = 1000;
 const VARIANT_CAP = 50;
 const DESCRIPTION_CAP = 300;

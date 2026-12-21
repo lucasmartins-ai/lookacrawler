@@ -4,6 +4,7 @@
   "domain": "harbour.example",
   "meta": {
     "title": "Harbour Physio",
+    "description": "Physiotherapy in Leeds.",
     "ogDescription": "Physio clinic",
     "h1s": [
       "Harbour Physio"
@@ -27,10 +28,10 @@
     "Post-surgery rehab"
   ],
   "valueProposition": "Harbour Physio",
-  "seoScore": 55,
+  "seoScore": 60,
   "seoIssues": [
     "title length 14 (aim for 20-65)",
-    "missing meta description",
+    "meta description length 23 (aim for 70-165)",
     "missing canonical link",
     "missing viewport meta (not mobile-ready)",
     "no JSON-LD structured data",
