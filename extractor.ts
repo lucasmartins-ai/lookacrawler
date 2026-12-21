@@ -152,6 +152,10 @@ export interface FetchedDocument {
   contentType: string;
   /** URL after redirects: the page the text actually came from (always set by fetchDocument). */
   url?: string;
+  /** Final HTTP status (always set by fetchDocument). */
+  status?: number;
+  /** Final response headers (always set by fetchDocument). */
+  headers?: Headers;
 }
 
 const PLAIN_TEXT_TYPES = new Set(["text/plain", "text/markdown", "text/x-markdown"]);
@@ -262,7 +266,7 @@ async function selectProxy(proxy?: string): Promise<string | undefined> {
   return proxyPool.getProxy();
 }
 
-type FetchOptions = {
+export type FetchOptions = {
   timeoutMs?: number;
   headers?: Record<string, string>;
   cookies?: Record<string, string>;
@@ -275,6 +279,8 @@ type FetchOptions = {
    * stay a 502 instead of becoming a status-less anti-bot error.
    */
   scanChallenge?: boolean;
+  /** Called once per redirect hop, also when the chain later ends in an error. */
+  onRedirect?: (hop: { url: string; status: number; to: string }) => void;
 };
 
 /**
@@ -348,9 +354,10 @@ export async function fetchDocument(url: string, options: FetchOptions = {}): Pr
       }
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get("location");
-      if (!location || redirect === 5) throw new Error(`HTTP ${response.status}: redirect limit exceeded`);
+      const nextUrl = location ? new URL(location, currentUrl).toString() : "";
+      if (nextUrl) options.onRedirect?.({ url: currentUrl, status: response.status, to: nextUrl });
+      if (!nextUrl || redirect === 5) throw new Error(`HTTP ${response.status}: redirect limit exceeded`);
       await response.body?.cancel().catch(() => {});
-      const nextUrl = new URL(location, currentUrl).toString();
       if (options.allowRedirect && !options.allowRedirect(nextUrl)) {
         throw new Error(`Redirect to ${nextUrl} is disallowed by robots.txt`);
       }
@@ -391,7 +398,7 @@ export async function fetchDocument(url: string, options: FetchOptions = {}): Pr
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
 
-    return { text: htmlText, bytes, contentType, url: currentUrl };
+    return { text: htmlText, bytes, contentType, url: currentUrl, status: response.status, headers: response.headers };
   } catch (error: any) {
     if (error.name === "AbortError") {
       throw new Error(`Request timed out after ${timeoutMs}ms`);
