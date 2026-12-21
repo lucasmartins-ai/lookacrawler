@@ -40,7 +40,7 @@ escaped, which costs tokens and reads worse. Everything else prints one
 envelope (exit code 1 when `ok` is false):
 
 ```jsonc
-{ "ok": true, "data": { ... }, "skipped": [] }       // analyze --format json
+{ "ok": true, "data": { ... }, "skipped": [], "persistent": true }   // analyze --format json
 { "ok": true, "origin": "...", "bots": [ ... ] }     // bots
 { "ok": false, "status": "unknown_shape", "file": "...", "seenKeys": ["..."] }
 { "ok": false, "status": "error", "reason": "..." }
@@ -229,7 +229,7 @@ pages to prompts only.
 - A file with no recognizable conversation: `unknown_shape`, with the file name and up to 50 keys seen. Other files continue.
 - An invalid brand config: `error` with the validation message. Nothing runs. Configs above 1 MB, and anything that is not a regular file (a directory, `/dev/zero`), are refused before reading; capture files likewise, under `LOOKACRAWLER_GEO_MAX_HAR_MB`.
 - A robots.txt that cannot be fetched blocks its pages for that run only (`robots_unreachable`, retried next run); a robots.txt that disallows the page is kept like a page, until `--max-age`.
-- The database does not open: the run reports from memory and says so (`persistent: false`, and a line at the end of the Markdown).
+- No database on disk (it did not open, or `LOOKACRAWLER_DB_PATH` is `:memory:`): the run reports from memory and says so (`persistent: false`, and a line at the end of the Markdown).
 - A page that fails: stored with its status, counted under "Not fetched". `geo` never loops on retries; the fetch layer's own retry applies.
 - A HAR above `LOOKACRAWLER_GEO_MAX_HAR_MB` (default 200) without the Rust library: `error` that names the limit and the build command.
 

@@ -765,7 +765,7 @@ Without login Creative Center shows only the top few rows; 'video' is served for
     "geo",
     {
       description: `AI search (GEO/AEO) toolkit. Pass file paths, never payloads.
-action "analyze": ingest saved ChatGPT captures (files) for a brand config (config, JSON path), fetch the cited and retrieved pages, and report fan-out queries, brand status per prompt, domains, cited vs dropped page features, placement targets (third-party pages naming a competitor and not the brand) and AI crawler access. Markdown text by default; format "json" returns {ok:true, data, skipped}. With no files it reports from stored captures.
+action "analyze": ingest saved ChatGPT captures (files) for a brand config (config, JSON path), fetch the cited and retrieved pages, and report fan-out queries, brand status per prompt, domains, cited vs dropped page features, placement targets (third-party pages naming a competitor and not the brand) and AI crawler access. Markdown text by default; format "json" returns {ok:true, data, skipped, persistent}. With no files it reports from stored captures. Over SSE, config and files must sit under LOOKACRAWLER_GEO_DIR.
 action "bots": robots.txt verdicts per AI crawler token (OpenAI, Anthropic, Perplexity, Google, Apple), llms.txt presence, and with js:true the share of text that needs JavaScript (opens a browser).
 Failures: {ok:false, status:"unknown_shape", file, seenKeys} or {ok:false, status:"error", reason}.`,
       inputSchema: {

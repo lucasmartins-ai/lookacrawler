@@ -121,7 +121,7 @@ export async function analyze(options: AnalyzeOptions, deps: AnalyzeDeps = defau
   const skippedNote = skipped.length
     ? `\n## Skipped files\n${skipped.map((s) => `- ${s.file}: ${s.status} (${s.detail})`).join("\n")}\n`
     : "";
-  const storeNote = persistent ? "" : "\nThe lookacrawler database did not open: captures and pages from this run were not kept.\n";
+  const storeNote = persistent ? "" : "\nNo database on disk: captures and pages from this run were not kept.\n";
   return { ok: true, format: "md", report: markdown + skippedNote + storeNote, skipped, persistent };
 }
 
