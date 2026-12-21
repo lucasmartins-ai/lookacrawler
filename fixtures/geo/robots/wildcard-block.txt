@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /private/

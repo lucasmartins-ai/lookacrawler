@@ -13,3 +13,6 @@ google-maps-scraper/dados/
 .DS_Store
 logs/
 rust-extractor/target/
+
+# GEO: HAR files carry session cookies and auth headers
+*.har

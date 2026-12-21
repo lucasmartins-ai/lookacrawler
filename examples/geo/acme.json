@@ -1,0 +1,13 @@
+{
+  "brand": { "name": "Acme", "domains": ["acme.example"], "aliases": ["Acme Studio"] },
+  "competitors": [
+    { "name": "Rival", "domains": ["rival.example"], "aliases": [] },
+    { "name": "Northwind", "domains": ["northwind.example"], "aliases": ["Northwind Tools"] }
+  ],
+  "market": "en-GB",
+  "prompts": [
+    "best project management tool for small agencies",
+    "acme vs rival for agencies",
+    "cheapest client portal for freelancers"
+  ]
+}

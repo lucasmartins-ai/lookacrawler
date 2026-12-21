@@ -1,0 +1,45 @@
+{
+  "captures": [
+    {
+      "id": "c1",
+      "model": "gpt-5",
+      "capturedAt": "2026-12-10T10:00:00Z",
+      "prompt": "best project management tool for small agencies",
+      "answer": "Rival and Northwind are the usual picks for small agencies.",
+      "queries": ["best project management tool small agency 2026", "project tool client portal agency"],
+      "retrieved": [
+        { "url": "https://reviews.example/best-tools?utm_source=chatgpt.com", "title": "7 Best Project Tools" },
+        { "url": "https://agencyblog.example/acme-vs-rival#top", "title": "Acme vs Rival" },
+        { "url": "https://rival.example/pricing", "title": "Rival pricing" },
+        { "url": "https://www.reddit.com/r/agency/comments/abc/", "title": "What do you use?" }
+      ],
+      "cited": [
+        { "url": "https://reviews.example/best-tools?utm_source=chatgpt.com" },
+        { "url": "https://rival.example/pricing" }
+      ]
+    },
+    {
+      "id": "c2",
+      "model": "gpt-5",
+      "capturedAt": "2026-12-11T10:00:00Z",
+      "prompt": "best project management tool for small agencies",
+      "answer": "Acme Studio is a strong pick for reporting; Rival is cheaper.",
+      "queries": ["Best project management tool small agency 2026"],
+      "retrieved": [
+        { "url": "https://reviews.example/best-tools" },
+        { "url": "https://acme.example/features" }
+      ],
+      "cited": [
+        { "url": "https://reviews.example/best-tools" },
+        { "url": "https://acme.example/features" }
+      ]
+    },
+    {
+      "id": "c3",
+      "capturedAt": "2026-12-12T10:00:00Z",
+      "prompt": "acme vs rival for agencies",
+      "answer": "Acme vs Rival comes down to reporting against price.",
+      "cited": [{ "url": "https://agencyblog.example/acme-vs-rival" }]
+    }
+  ]
+}
