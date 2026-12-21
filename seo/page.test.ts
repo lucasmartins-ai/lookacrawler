@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseLightDocument } from "../extractor";
-import { normalizeUrl, pageFromHtml, readHead, statusFromError, visitPage, xRobotsNoindex } from "./page";
+import { DESCRIPTION_CAP, normalizeUrl, pageFromHtml, readHead, statusFromError, visitPage, xRobotsNoindex } from "./page";
 
 const ORIGIN = "https://www.example.com";
 
@@ -98,7 +98,7 @@ describe("pageFromHtml", () => {
   });
 
   test("X-Robots-Tag noindex and a capped, collapsed description", () => {
-    const long = "palavra ".repeat(80);
+    const long = "palavra ".repeat(200);
     const page = pageFromHtml(`<head><meta name="description" content="${long}"></head>`, {
       url: `${ORIGIN}/a`,
       finalUrl: `${ORIGIN}/a`,
@@ -108,7 +108,7 @@ describe("pageFromHtml", () => {
       origin: ORIGIN,
     });
     expect(page.noindex).toBe(true);
-    expect(page.description?.length).toBe(300);
+    expect(page.description?.length).toBe(DESCRIPTION_CAP);
     expect(page.description).not.toContain("  ");
   });
 });
@@ -155,6 +155,27 @@ describe("visitPage", () => {
     expect(page.status).toBe(404);
     expect(page.redirects).toEqual([{ url: `${ORIGIN}/old`, status: 301 }]);
     expect(page.finalUrl).toBe(`${ORIGIN}/gone`);
+  });
+
+  test("a redirect to another host is recorded, not followed", async () => {
+    const asked: string[] = [];
+    const fetcher: Fetcher = async (url, opts) => {
+      for (const to of [`${ORIGIN}/moved`, "https://discord.example/invite"]) {
+        opts?.onRedirect?.({ url, status: 301, to });
+        if (opts?.allowRedirect && !opts.allowRedirect(to)) throw new Error(`Redirect to ${to} is disallowed by robots.txt`);
+        url = to;
+      }
+      return { text: "<title>Other</title>", bytes: Buffer.from(""), contentType: "text/html", url, status: 200, headers: new Headers() };
+    };
+    const page = await visitPage(`${ORIGIN}/chat`, { origin: ORIGIN, fetcher, allowRedirect: (u) => (asked.push(u), true) });
+    expect(asked).toEqual([`${ORIGIN}/moved`]);
+    expect(page).toMatchObject({ status: "offsite", finalUrl: "https://discord.example/invite", html: false });
+    expect(page.redirects.map((h) => h.status)).toEqual([301, 301]);
+  });
+
+  test("a malformed URL is a failure record, not a throw", async () => {
+    const page = await visitPage("not a url", { origin: ORIGIN });
+    expect(page).toMatchObject({ url: "not a url", status: "error", html: false });
   });
 
   test("a 200 that is not HTML has no head fields", async () => {

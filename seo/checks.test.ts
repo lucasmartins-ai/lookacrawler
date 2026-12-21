@@ -122,7 +122,7 @@ describe("runChecks", () => {
       { ...emptyPage(u("/404"), u("/404"), 404, []), source: "link" as const },
     ];
     const s = run(pages).links;
-    expect(rows(s)).toEqual([[u("/a"), "1"], [u("/b"), "2"]]);
+    expect(rows(s)).toEqual([[u("/a"), "1"]]);
     expect(rows(s, 1)).toEqual([[u("/404"), "404", u("/"), "1"]]);
     expect(rows(s, 2)).toEqual([["https://example.com/a", "1", u("/")]]);
   });

@@ -26,6 +26,15 @@ describe("parseSitemap", () => {
     expect(parseSitemap(xml, "application/xml")).toEqual({ kind: "urlset", locs: ["https://example.com/a?x=1&y=2", "https://example.com/b"] });
   });
 
+  test("a reference to no code point stays as written; unclosed locs end the scan", () => {
+    expect(parseSitemap(urlset("https://example.com/&#1114112;a", "https://example.com/&#x41;"), "application/xml").locs).toEqual([
+      "https://example.com/&#1114112;a",
+      "https://example.com/A",
+    ]);
+    const unclosed = `<urlset>${"<loc>https://example.com/x".repeat(20000)}`;
+    expect(parseSitemap(unclosed, "application/xml")).toEqual({ kind: "urlset", locs: [] });
+  });
+
   test("sitemapindex, plain-text sitemaps and junk", () => {
     expect(parseSitemap(index("https://example.com/s1.xml"), "text/xml")).toEqual({ kind: "index", locs: ["https://example.com/s1.xml"] });
     expect(parseSitemap("https://example.com/a\n\nhttps://example.com/b\n", "text/plain")).toEqual({
@@ -72,7 +81,7 @@ describe("readSitemaps", () => {
     for (const u of many) files[u] = urlset(`${u}/page`);
     const { fetcher } = fakeFetch(files);
 
-    const byFiles = await readSitemaps(["https://example.com/index.xml"], { fetcher, maxFiles: 50, isAllowed: (u) => !u.endsWith("/s0.xml") });
+    const byFiles = await readSitemaps(["https://example.com/index.xml"], { fetcher, maxFiles: 50, robotsFor: async () => ({ isAllowed: (u: string) => !u.endsWith("/s0.xml") }) });
     expect(byFiles.files.length).toBe(50);
     expect(byFiles.files[1]).toEqual({ url: "https://example.com/s0.xml", state: "robots", urls: 0 });
     expect(byFiles.urls.length).toBe(48);
@@ -82,5 +91,41 @@ describe("readSitemaps", () => {
     expect(byUrls.urls.length).toBe(10);
     expect(byUrls.files.length).toBe(11);
     expect(byUrls.truncated).toBe(true);
+  });
+
+  test("each file and each redirect hop answers to its own host's robots.txt", async () => {
+    const asked: string[] = [];
+    const robotsFor = async (url: string) => {
+      asked.push(new URL(url).host);
+      const host = new URL(url).host;
+      return { isAllowed: (u: string) => !(host === "cdn.example" && u.includes("/blocked")) && !u.includes("/private/") };
+    };
+    const files: Record<string, string> = {
+      "https://www.example.com/s.xml": urlset("/a"),
+      "https://cdn.example/blocked.xml": urlset("https://example.com/b"),
+    };
+    const hops: Record<string, string> = {
+      "https://example.com/s.xml": "https://www.example.com/s.xml",
+      "https://example.com/r.xml": "https://example.com/private/r.xml",
+    };
+    const fetcher: NonNullable<Parameters<typeof readSitemaps>[1]>["fetcher"] = async (url, opts) => {
+      while (hops[url]) {
+        const to = hops[url];
+        if (opts?.allowRedirect && !opts.allowRedirect(to)) throw new Error(`Redirect to ${to} is disallowed by robots.txt`);
+        url = to;
+      }
+      const body = files[url];
+      if (body === undefined) throw new Error("HTTP 404: Not Found");
+      return { text: body, bytes: Buffer.from(body), contentType: "application/xml", url, status: 200, headers: new Headers() };
+    };
+    const out = await readSitemaps(["https://example.com/s.xml", "https://example.com/r.xml", "https://cdn.example/blocked.xml"], { fetcher, robotsFor });
+    expect(out.files).toEqual([
+      { url: "https://example.com/s.xml", state: "read", urls: 1 },
+      { url: "https://example.com/r.xml", state: "robots", urls: 0, reason: "Redirect to https://example.com/private/r.xml is disallowed by robots.txt" },
+      { url: "https://cdn.example/blocked.xml", state: "robots", urls: 0 },
+    ]);
+    // A relative loc resolves against the file it came from, after the redirect.
+    expect(out.urls).toEqual([{ url: "https://www.example.com/a", sitemap: "https://example.com/s.xml" }]);
+    expect(asked).toEqual(["example.com", "www.example.com", "example.com", "cdn.example"]);
   });
 });

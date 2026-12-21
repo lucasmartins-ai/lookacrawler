@@ -7,8 +7,11 @@ import { classifyFailure } from "../errors.js";
 import { fetchDocument, parseLightDocument } from "../extractor.js";
 import { extractPageFromDocument } from "../geo/features.js";
 
-/** A number is the final HTTP status; the words say why there is none. */
-export type PageStatus = number | "timeout" | "blocked" | "robots" | "redirect_limit" | "error";
+/**
+ * A number is the final HTTP status; the words say why there is none.
+ * "offsite": a redirect left the host of the requested URL and was not followed.
+ */
+export type PageStatus = number | "timeout" | "blocked" | "robots" | "redirect_limit" | "offsite" | "error";
 
 export interface Hop {
   url: string;
@@ -18,7 +21,7 @@ export interface Hop {
 export interface SeoPage {
   /** Requested URL, normalized. */
   url: string;
-  /** URL after redirects, normalized (equal to url when the fetch failed before a response). */
+  /** URL after redirects, normalized. When status is not a number: the hop the chain stopped at, never fetched. */
   finalUrl: string;
   status: PageStatus;
   /** Error message when status is not a number. */
@@ -69,7 +72,8 @@ export const inRange = (n: number, [min, max]: readonly [number, number]) => n >
 
 const LINK_CAP = 1000;
 const VARIANT_CAP = 50;
-const DESCRIPTION_CAP = 300;
+/** Descriptions are stored up to this length; one this long may be longer on the page. */
+export const DESCRIPTION_CAP = 1000;
 const HOP_LIMIT = 5;
 
 /** Fragment dropped, scheme and host lowercased, default port dropped; path and query as written. Null for non-http(s). */
@@ -273,8 +277,7 @@ export interface VisitOptions {
   origin: string;
   timeoutMs?: number;
   proxy?: string;
-  headers?: Record<string, string>;
-  cookies?: Record<string, string>;
+  /** robots.txt veto for same-host redirect hops. A hop to another host is never followed. */
   allowRedirect?: (url: string) => boolean;
   /** Wait before the one retry of a 429 or 5xx (default 1 s). */
   retryDelayMs?: number;
@@ -284,21 +287,33 @@ export interface VisitOptions {
 
 const RETRYABLE = (status: PageStatus) => status === 429 || (typeof status === "number" && status >= 500);
 
-/** Fetch one page and build its record. Never throws: failures are records. A 429 or 5xx is retried once. */
+/**
+ * Fetch one page and build its record. Never throws: failures are records. A 429 or 5xx is retried once.
+ * A redirect to another host ends the visit with status "offsite": the audit reads one host, and the
+ * other host's robots.txt was never asked.
+ */
 export async function visitPage(url: string, options: VisitOptions): Promise<SeoPage> {
   const fetcher = options.fetcher ?? fetchDocument;
+  // A malformed URL leaves host null; fetchDocument then rejects it inside the try below.
+  const host = URL.canParse(url) ? new URL(url).hostname : null;
   let hops: Hop[] = [];
   // Where the chain was heading when it stopped (the 404 after a 301, the hop robots.txt vetoed).
   let lastTarget = url;
+  let offsite = false;
   const attempt = () => {
     hops = [];
     lastTarget = url;
+    offsite = false;
     return fetcher(url, {
       timeoutMs: options.timeoutMs ?? 15000,
       proxy: options.proxy,
-      headers: options.headers,
-      cookies: options.cookies,
-      allowRedirect: options.allowRedirect,
+      allowRedirect: (next) => {
+        if (new URL(next).hostname !== host) {
+          offsite = true;
+          return false;
+        }
+        return options.allowRedirect?.(next) ?? true;
+      },
       onRedirect: (hop) => {
         hops.push({ url: normalizeUrl(hop.url) ?? hop.url, status: hop.status });
         lastTarget = hop.to;
@@ -321,6 +336,7 @@ export async function visitPage(url: string, options: VisitOptions): Promise<Seo
     if (!isHtml) return emptyPage(url, finalUrl, status, hops);
     return pageFromHtml(doc.text, { url, finalUrl, status, redirects: hops, headers: doc.headers, origin: options.origin });
   } catch (err) {
+    if (offsite) return emptyPage(url, normalizeUrl(lastTarget) ?? lastTarget, "offsite", hops);
     const status = statusFromError(err, hops.length);
     return emptyPage(url, lastTarget, status, hops, typeof status === "number" ? {} : { error: (err as Error)?.message ?? String(err) });
   }

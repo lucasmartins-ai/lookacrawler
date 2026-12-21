@@ -1,13 +1,13 @@
 # SEO audit: localhost
-Start http://127.0.0.1:PORT/ → http://localhost:PORT/ (301). 12 pages fetched (11 by links, 1 from sitemaps only), 0 canonical or hreflang targets checked. Budget 100 pages, depth 5: not reached. robots.txt: applied. Sitemap files read: 1 of 3. 1.5 s.
+Start http://127.0.0.1:PORT/ → http://localhost:PORT/ (301). 13 pages fetched (12 by links, 1 from sitemaps only), 0 canonical or hreflang targets checked. Budget 100 pages, depth 5: not reached. robots.txt: applied. Sitemap files read: 1 of 3. 1.5 s.
 
 ## Summary
 | Check | Failing | Detail |
 |---|---|---|
-| Status codes | 1 | 1 page of 12 did not return 200 |
-| Redirects | 1 | 1 URL redirects (1 with 2 or more hops, 0 hit the redirect limit); 1 internal link points at a redirect |
+| Status codes | 1 | 1 page of 13 did not return 200 (1 more redirected to another host, not followed) |
+| Redirects | 2 | 2 URLs redirect (1 with 2 or more hops, 0 hit the redirect limit); 2 internal links point at a redirect |
 | Titles | 2 | 0 missing, 0 outside 20-65 characters, 1 duplicate group (9 indexable pages) |
-| Meta descriptions | 7 | 1 missing, 0 outside 70-165 characters, 1 duplicate group (9 indexable pages) |
+| Meta descriptions | 7 | 1 missing, 1 outside 70-165 characters, 1 duplicate group (9 indexable pages) |
 | H1 | 0 | 0 without an H1, 0 with more than one |
 | Canonicals | 0 | 0 missing, 0 conflicting, 1 points elsewhere (0 to a bad target or another host) |
 | Indexability | 2 | 1 noindex page (1 listed in a sitemap); 1 URL Googlebot may not fetch |
@@ -18,10 +18,11 @@ Start http://127.0.0.1:PORT/ → http://localhost:PORT/ (301). 12 pages fetched 
 | Structured data | 1 | 1 schema.org type; 9 of 11 pages without JSON-LD; 1 with JSON-LD that does not parse |
 
 ## Status codes
-1 page of 12 did not return 200.
+1 page of 13 did not return 200 (1 more redirected to another host, not followed).
 | Status | Pages |
 |---|---|
 | 200 | 11 |
+| other host, not followed | 1 |
 | 404 | 1 |
 
 ### Pages that did not return 200
@@ -30,10 +31,11 @@ Start http://127.0.0.1:PORT/ → http://localhost:PORT/ (301). 12 pages fetched 
 | /broken | 404 | / |
 
 ## Redirects
-1 URL redirects (1 with 2 or more hops, 0 hit the redirect limit); 1 internal link points at a redirect.
+2 URLs redirect (1 with 2 or more hops, 0 hit the redirect limit); 2 internal links point at a redirect.
 | From | Hops | To | Final status | Internal links to it |
 |---|---|---|---|---|
 | /old | 301 → 301 | /new | 200 | 1 |
+| /chat | 301 | 127.0.0.1/elsewhere | other host, not followed | 1 |
 
 ## Titles
 0 missing, 0 outside 20-65 characters, 1 duplicate group (9 indexable pages).
@@ -44,17 +46,18 @@ Start http://127.0.0.1:PORT/ → http://localhost:PORT/ (301). 12 pages fetched 
 | Duplicate widget title for two pages | 2 | /dup-a | /dup-b |
 
 ## Meta descriptions
-1 missing, 0 outside 70-165 characters, 1 duplicate group (9 indexable pages).
+1 missing, 1 outside 70-165 characters, 1 duplicate group (9 indexable pages).
 
 ### Missing or off-length
 | URL | Issue | Description |
 |---|---|---|
 | /dup-b | missing |  |
+| /orphan | length 371 (aim for 70-165) | Widgets for every workshop, made in small batches and shipped within two days of your order. Widget… |
 
 ### Duplicates
 | Description | Pages | Example | Example |
 |---|---|---|---|
-| Widgets for every workshop, made in small batches and shipped within two days of your order. | 6 | / | /en/ |
+| Widgets for every workshop, made in small batches and shipped within two days of your order. | 5 | / | /en/ |
 
 ## H1
 0 without an H1, 0 with more than one.
@@ -109,9 +112,6 @@ x-default on 1 of 2 pages with hreflang.
 | /dup-b | 1 |
 | /no-google | 1 |
 | /new | 1 |
-| /about | 9 |
-| /pt/ | 9 |
-| /en/ | 9 |
 
 ### Broken links
 | Target | Status | Linked from | Links |

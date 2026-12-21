@@ -28,24 +28,32 @@ export interface SitemapOptions {
   maxUrls?: number;
   timeoutMs?: number;
   proxy?: string;
-  /** robots.txt check for sitemap files (skipped files are listed as "robots"). */
-  isAllowed?: (url: string) => boolean;
+  /**
+   * robots.txt of the host serving a URL. Every sitemap file and every redirect hop is
+   * checked against its own host's rules; disallowed files are listed as "robots".
+   */
+  robotsFor?: (url: string) => Promise<{ isAllowed(url: string): boolean }>;
   /** Test seam. */
   fetcher?: (url: string, options: Parameters<typeof fetchDocument>[1]) => Promise<FetchedDocument>;
 }
 
 const MAX_FILES = 50;
 const MAX_URLS = 50_000;
+/** Hosts one sitemap file may redirect across (example.com → www.example.com → a CDN). */
+const MAX_HOSTS = 3;
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** A numeric character reference, or the reference itself when it names no Unicode code point. */
+const codePoint = (ref: string, n: number) => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ref);
 
 function decode(value: string): string {
   const cdata = /^<!\[CDATA\[([\s\S]*)\]\]>$/.exec(value.trim());
   const raw = cdata ? cdata[1] : value;
   return raw
     .replace(/&(amp|lt|gt|quot|apos);/g, (_, name: string) => ENTITIES[name])
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (ref, n: string) => codePoint(ref, Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (ref, n: string) => codePoint(ref, parseInt(n, 16)))
     .trim();
 }
 
@@ -54,10 +62,17 @@ export function parseSitemap(body: string, contentType: string): { kind: "urlset
   const head = body.slice(0, 2000);
   const kind = /<sitemapindex[\s>]/i.test(head) ? "index" : /<urlset[\s>]/i.test(head) ? "urlset" : null;
   if (kind) {
+    // Two forward scans, not one lazy regex: thousands of unclosed <loc> tags would make that quadratic.
+    const open = /<loc>/gi;
+    const close = /<\/loc>/gi;
     const locs: string[] = [];
-    for (const m of body.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)) {
-      const loc = decode(m[1]);
+    while (open.exec(body)) {
+      close.lastIndex = open.lastIndex;
+      const end = close.exec(body);
+      if (!end) break;
+      const loc = decode(body.slice(open.lastIndex, end.index));
       if (loc) locs.push(loc);
+      open.lastIndex = close.lastIndex;
     }
     return { kind, locs };
   }
@@ -102,17 +117,12 @@ export async function readSitemaps(roots: string[], options: SitemapOptions = {}
       files.push({ url, state: "gzip", urls: 0 });
       continue;
     }
-    if (options.isAllowed && !options.isAllowed(url)) {
-      files.push({ url, state: "robots", urls: 0 });
+    const got = await fetchSitemap(url, fetcher, options);
+    if ("state" in got) {
+      files.push({ url, urls: 0, ...got });
       continue;
     }
-    let doc: FetchedDocument;
-    try {
-      doc = await fetcher(url, { timeoutMs: options.timeoutMs ?? 15000, proxy: options.proxy, scanChallenge: false });
-    } catch (err) {
-      files.push({ url, state: "failed", urls: 0, reason: err instanceof Error ? err.message : String(err) });
-      continue;
-    }
+    const doc = got.doc;
     const parsed = parseSitemap(doc.text, doc.contentType);
     if (parsed.kind === "unknown") {
       const gzip = /gzip/i.test(doc.contentType) || (doc.bytes[0] === 0x1f && doc.bytes[1] === 0x8b);
@@ -126,14 +136,14 @@ export async function readSitemaps(roots: string[], options: SitemapOptions = {}
       }
       files.push({ url, state: "index", urls: parsed.locs.length });
       for (const loc of parsed.locs) {
-        const child = normalizeUrl(loc, url);
+        const child = normalizeUrl(loc, doc.url ?? url);
         if (child) queue.push({ url: child, depth: 1 });
       }
       continue;
     }
     let count = 0;
     for (const loc of parsed.locs) {
-      const page = normalizeUrl(loc, url);
+      const page = normalizeUrl(loc, doc.url ?? url);
       if (!page || seenUrls.has(page)) continue;
       if (urls.length >= maxUrls) {
         truncated = true;
@@ -146,4 +156,45 @@ export async function readSitemaps(roots: string[], options: SitemapOptions = {}
     files.push({ url, state: "read", urls: count });
   }
   return { files, urls, truncated };
+}
+
+/**
+ * Fetch one sitemap file. A redirect on the same host is checked against that
+ * host's robots.txt; a redirect to another host starts over there, under that
+ * host's robots.txt, at most MAX_HOSTS hosts in all.
+ */
+async function fetchSitemap(
+  url: string,
+  fetcher: NonNullable<SitemapOptions["fetcher"]>,
+  options: SitemapOptions
+): Promise<{ doc: FetchedDocument } | { state: "robots" | "failed"; reason?: string }> {
+  let current = url;
+  for (let hosts = 1; ; hosts++) {
+    const robots = options.robotsFor ? await options.robotsFor(current) : undefined;
+    if (robots && !robots.isAllowed(current)) {
+      return current === url ? { state: "robots" } : { state: "robots", reason: `Redirect to ${current} is disallowed by robots.txt` };
+    }
+    const host = new URL(current).hostname;
+    let offHost: string | null = null;
+    try {
+      const doc = await fetcher(current, {
+        timeoutMs: options.timeoutMs ?? 15000,
+        proxy: options.proxy,
+        scanChallenge: false,
+        allowRedirect: (next) => {
+          if (new URL(next).hostname === host) return robots?.isAllowed(next) ?? true;
+          offHost = next;
+          return false;
+        },
+      });
+      return { doc };
+    } catch (err) {
+      if (offHost !== null && hosts < MAX_HOSTS) {
+        current = normalizeUrl(offHost) ?? offHost;
+        continue;
+      }
+      const reason = offHost !== null ? `Redirects across more than ${MAX_HOSTS} hosts` : err instanceof Error ? err.message : String(err);
+      return { state: /disallowed by robots\.txt/.test(reason) ? "robots" : "failed", reason };
+    }
+  }
 }

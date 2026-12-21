@@ -264,6 +264,8 @@ export interface CrawlTarget {
   depth: number;
   /** A tail URL (CrawlPagesOptions.tail): its links are not followed. */
   tail: boolean;
+  /** Whether the engine will queue this page's links (depth and queue budget, read at call time). */
+  wantLinks: () => boolean;
   headers?: Record<string, string>;
   cookies?: Record<string, string>;
   /** robots.txt veto for redirect hops (unset with ignoreRobots). */
@@ -352,6 +354,8 @@ export async function crawlPages<T>(
       url,
       depth,
       tail: depth === TAIL_DEPTH,
+      // The visited page is not in results yet, hence the + 1.
+      wantLinks: () => depth !== TAIL_DEPTH && depth < maxDepth && results.length + 1 + queue.length < maxPages * 2,
       headers: trusted ? options.headers : undefined,
       cookies: trusted ? options.cookies : undefined,
       allowRedirect,
@@ -460,14 +464,15 @@ export async function crawlWebsite(options: CrawlWebsiteOptions): Promise<CrawlW
       proxy,
       ignoreRobots: options.ignoreRobots,
     },
-    async ({ url: currentUrl, depth, headers, cookies, allowRedirect }) => {
+    async ({ url: currentUrl, depth, headers, cookies, allowRedirect, wantLinks }) => {
       const markdown =
         mode === "deep"
           ? await extractDeep({ url: currentUrl, timeoutMs, headers, cookies, proxy, linkFormat, imageMode })
           : await extractFast({ url: currentUrl, timeoutMs, headers, cookies, proxy, linkFormat, imageMode, allowRedirect });
       const charCount = markdown.length;
       const page: CrawledPage = { url: currentUrl, depth, markdown, charCount, estimatedTokens: Math.ceil(charCount / 4) };
-      if (depth >= maxDepth) return { page, links: [] };
+      // Same gate as before the crawlPages refactor: no extra link fetch once the queue is full.
+      if (!wantLinks()) return { page, links: [] };
       let links: string[] = [];
       try {
         // Reuse the markdown we already have instead of re-fetching the

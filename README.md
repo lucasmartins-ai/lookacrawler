@@ -131,7 +131,7 @@ bun run cli.ts seo audit https://example.com --max-pages 300 --exclude /tag/ --f
 bun run cli.ts seo vitals https://example.com --strategy mobile
 ```
 
-`seo audit` follows the start URL through its redirects (apex to www, http to https) under each origin's `robots.txt`, reads the sitemaps listed there (or `/sitemap.xml`), crawls the final host by links, then fetches the sitemap URLs the links missed and the canonical and hreflang targets the site names. It stores nothing. The report covers:
+`seo audit` follows the start URL through its redirects (apex to www, http to https) under each origin's `robots.txt`, reads the sitemaps listed there (or `/sitemap.xml`), crawls the final host by links, then fetches the sitemap URLs the links missed and the canonical and hreflang targets the site names. A redirect that leaves the host is listed and not followed. It stores nothing. The report covers:
 
 | Check | What it flags |
 | --- | --- |

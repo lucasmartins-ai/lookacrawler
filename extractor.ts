@@ -353,11 +353,12 @@ export async function fetchDocument(url: string, options: FetchOptions = {}): Pr
         throw refusal;
       }
       if (response.status < 300 || response.status >= 400) break;
+      // Release the redirect body first: a malformed Location below throws.
+      await response.body?.cancel().catch(() => {});
       const location = response.headers.get("location");
       const nextUrl = location ? new URL(location, currentUrl).toString() : "";
       if (nextUrl) options.onRedirect?.({ url: currentUrl, status: response.status, to: nextUrl });
       if (!nextUrl || redirect === 5) throw new Error(`HTTP ${response.status}: redirect limit exceeded`);
-      await response.body?.cancel().catch(() => {});
       if (options.allowRedirect && !options.allowRedirect(nextUrl)) {
         throw new Error(`Redirect to ${nextUrl} is disallowed by robots.txt`);
       }

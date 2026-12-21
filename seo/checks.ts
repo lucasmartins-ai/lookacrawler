@@ -2,7 +2,7 @@
  * SEO checks: pure functions over the page records of one run. URLs stay full
  * here; the report shortens them. Nothing in this file fetches.
  */
-import { inRange, SEO_LIMITS, type Hop, type PageStatus, type SeoPage } from "./page.js";
+import { DESCRIPTION_CAP, inRange, SEO_LIMITS, type Hop, type PageStatus, type SeoPage } from "./page.js";
 import type { SitemapRead } from "./sitemap.js";
 
 export interface AuditPage extends SeoPage {
@@ -45,7 +45,9 @@ export const NOT_CHECKED = "not checked";
 const HREFLANG_CODE = /^(?:x-default|[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?)$/i;
 
 const fold = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-const statusText = (s: PageStatus) => String(s);
+const statusText = (s: PageStatus) => (s === "offsite" ? "other host, not followed" : String(s));
+/** Report cells keep long titles and descriptions to one readable line. */
+const clip = (s: string, n = 100) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Verb agreeing with a count: verb(1, "points", "point") is "points". */
 const verb = (n: number, one: string, many: string) => (n === 1 ? one : many);
@@ -94,8 +96,10 @@ function context(input: CheckInput): Context {
 
   const seenFinal = new Set<string>();
   const content: AuditPage[] = [];
+  const host = new URL(input.origin).hostname;
   for (const p of input.pages) {
-    if (p.status !== 200 || !p.html || seenFinal.has(p.finalUrl)) continue;
+    // The audit reads one host: a page from any other host is not the site's.
+    if (p.status !== 200 || !p.html || seenFinal.has(p.finalUrl) || new URL(p.finalUrl).hostname !== host) continue;
     seenFinal.add(p.finalUrl);
     content.push(p);
   }
@@ -116,7 +120,7 @@ function context(input: CheckInput): Context {
 
   return {
     ...input,
-    host: new URL(input.origin).hostname,
+    host,
     lookup,
     content,
     indexable: content.filter(isIndexable),
@@ -150,12 +154,14 @@ function targetProblem(ctx: Context, url: string): string {
 function statusCodes(ctx: Context): Section {
   const counts = new Map<string, number>();
   for (const p of ctx.pages) counts.set(statusText(p.status), (counts.get(statusText(p.status)) ?? 0) + 1);
-  const failing = ctx.pages.filter((p) => p.status !== 200);
+  // A redirect off the host answered (3xx); the Redirects section lists it.
+  const failing = ctx.pages.filter((p) => p.status !== 200 && p.status !== "offsite");
+  const offsite = ctx.pages.length - failing.length - ctx.pages.filter((p) => p.status === 200).length;
   return {
     key: "status",
     title: "Status codes",
     failing: failing.length,
-    summary: `${plural(failing.length, "page")} of ${ctx.pages.length} did not return 200`,
+    summary: `${plural(failing.length, "page")} of ${ctx.pages.length} did not return 200${offsite > 0 ? ` (${offsite} more redirected to another host, not followed)` : ""}`,
     notes: [],
     tables: [
       { columns: ["Status", "Pages"], rows: [...counts].sort((a, b) => b[1] - a[1]).map(([s, n]) => [s, `${n}`]) },
@@ -202,7 +208,8 @@ function textCheck(ctx: Context, key: "title" | "description", title: string, la
       continue;
     }
     if (!inRange(value.length, SEO_LIMITS[key])) {
-      problems.push([p.finalUrl, `length ${value.length} (aim for ${min}-${max})`, value]);
+      const length = key === "description" && value.length >= DESCRIPTION_CAP ? `${DESCRIPTION_CAP}+` : `${value.length}`;
+      problems.push([p.finalUrl, `length ${length} (aim for ${min}-${max})`, clip(value)]);
       failingPages.add(p.finalUrl);
     }
     const k = fold(value);
@@ -222,7 +229,7 @@ function textCheck(ctx: Context, key: "title" | "description", title: string, la
       {
         title: "Duplicates",
         columns: [label, "Pages", "Example", "Example"],
-        rows: duplicates.map((g) => [g[0][key]!, `${g.length}`, g[0].finalUrl, g[1].finalUrl]),
+        rows: duplicates.map((g) => [clip(g[0][key]!), `${g.length}`, g[0].finalUrl, g[1].finalUrl]),
       },
     ],
   };
@@ -360,8 +367,9 @@ function internalLinks(ctx: Context): Section {
   const fewest = ctx.indexable
     .filter((p) => p.finalUrl !== ctx.startUrl && p.url !== ctx.startUrl)
     .map((p) => ({ p, n: Math.max(inboundCount(ctx, p.url), inboundCount(ctx, p.finalUrl)) }))
-    .sort((a, b) => a.n - b.n);
-  const weak = fewest.filter((x) => x.n <= 1).length;
+    .sort((a, b) => a.n - b.n)
+    .filter((x) => x.n <= 1);
+  const weak = fewest.length;
 
   const broken: string[][] = [];
   let notChecked = 0;
@@ -373,7 +381,7 @@ function internalLinks(ctx: Context): Section {
       notChecked++;
       continue;
     }
-    if (rec.status === 200 || rec.status === "robots") continue;
+    if (rec.status === 200 || rec.status === "robots" || rec.status === "offsite") continue;
     broken.push([t, statusText(rec.status), ctx.inbound.get(t)?.[0] ?? "", `${inboundCount(ctx, t)}`]);
   }
 

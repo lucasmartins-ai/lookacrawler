@@ -26,7 +26,10 @@ export interface SeoAuditOptions {
   maxDepth?: number;
   include?: string[];
   exclude?: string[];
-  /** Skip robots.txt on the audited site (for a site the operator owns). Other origins are still asked. */
+  /**
+   * Skip robots.txt rules on the audited site (for a site the operator owns): the start URL's host and
+   * its www twin. Sitemap: lines are still read. Every other host is still asked.
+   */
   ignoreRobots?: boolean;
   limit?: number;
   timeoutMs?: number;
@@ -43,6 +46,27 @@ const clamp = (n: number | undefined, fallback: number, min: number, max: number
   typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
 
 const ALLOW_ALL = (state: Robots["state"]): Robots => ({ state, sitemaps: [], isAllowed: () => true });
+const UNREACHABLE: Robots = { state: "unreachable", sitemaps: [], isAllowed: () => false };
+
+const bareHost = (host: string) => host.replace(/^www\./, "");
+
+/** True for the start URL's host and its www twin: the only hosts --ignore-robots covers. */
+const ownSite = (startUrl: string) => {
+  const own = bareHost(new URL(startUrl).hostname);
+  return (url: string) => bareHost(new URL(url).hostname) === own;
+};
+
+/** robots.txt per origin for one audit, each fetched once. */
+function robotsCache(options: SeoAuditOptions, seed: Array<[string, Robots]>) {
+  const isOwn = ownSite(options.url);
+  const cache = new Map<string, Promise<Robots>>(seed.map(([origin, robots]) => [origin, Promise.resolve(robots)]));
+  return (url: string): Promise<Robots> => {
+    if (options.ignoreRobots && isOwn(url)) return Promise.resolve(ALLOW_ALL("ignored"));
+    const origin = new URL(url).origin;
+    if (!cache.has(origin)) cache.set(origin, loadRobots(origin, { proxy: options.proxy }).catch(() => UNREACHABLE));
+    return cache.get(origin)!;
+  };
+}
 
 interface Start {
   finalUrl: string;
@@ -59,18 +83,21 @@ interface Start {
  */
 async function resolveStart(url: string, options: SeoAuditOptions): Promise<Start | Extract<SeoAuditOutcome, { ok: false }>> {
   const hops: Hop[] = [];
+  const isOwn = ownSite(url);
   let current = normalizeUrl(url) ?? url;
+  // Where the chain was heading when it stopped: the 404 after a 301, the hop robots.txt vetoed.
+  let lastTo = current;
   for (let origins = 0; origins < 4; origins++) {
     const origin = new URL(current).origin;
+    // Fetched even when ignored: its Sitemap: lines and Googlebot rules feed the report.
+    const fetched = await fetchRobotsTxt(origin, { proxy: options.proxy });
     let robots: Robots = ALLOW_ALL("ignored");
-    let robotsTxt = "";
-    if (!options.ignoreRobots) {
-      const fetched = await fetchRobotsTxt(origin, { proxy: options.proxy });
+    const robotsTxt = fetched.txt;
+    if (!(options.ignoreRobots && isOwn(current))) {
       if (fetched.state === "unreachable") {
         return { ok: false, status: "robots_unreachable", reason: `${origin}/robots.txt did not answer, which means disallow everything (RFC 9309). Use --ignore-robots only on a site you own.` };
       }
       robots = fetched.state === "fetched" ? robotsFromText(origin, fetched.txt) : ALLOW_ALL("none");
-      robotsTxt = fetched.txt;
     }
     if (!robots.isAllowed(current)) {
       return { ok: false, status: "robots", reason: `robots.txt disallows ${current} for lookacrawler. Use --ignore-robots only on a site you own.` };
@@ -80,7 +107,10 @@ async function resolveStart(url: string, options: SeoAuditOptions): Promise<Star
       const doc = await fetchDocument(current, {
         timeoutMs: options.timeoutMs ?? 15000,
         proxy: options.proxy,
-        onRedirect: (hop) => hops.push({ url: normalizeUrl(hop.url) ?? hop.url, status: hop.status }),
+        onRedirect: (hop) => {
+          hops.push({ url: normalizeUrl(hop.url) ?? hop.url, status: hop.status });
+          lastTo = hop.to;
+        },
         allowRedirect: (next) => {
           if (new URL(next).origin === origin) return robots.isAllowed(next);
           crossOrigin = next;
@@ -96,18 +126,14 @@ async function resolveStart(url: string, options: SeoAuditOptions): Promise<Star
       const status = statusFromError(err, hops.length);
       // The site answered (404, 403, a robots veto on a same-origin hop): audit what is there.
       if (typeof status === "number" || status === "robots" || status === "redirect_limit") {
-        const last = hops.length > 0 ? lastTarget(err, current) : current;
+        // A loop restarts from the start URL, so the crawl records it; otherwise the URL that answered or was vetoed.
+        const last = status === "redirect_limit" ? current : normalizeUrl(lastTo) ?? lastTo;
         return { finalUrl: last, hops, robots, robotsTxt };
       }
       return failureEnvelope(err);
     }
   }
   return { ok: false, status: "error", reason: "The start URL redirects across too many origins." };
-}
-
-function lastTarget(err: unknown, current: string): string {
-  const veto = /^Redirect to (\S+) is disallowed/.exec(err instanceof Error ? err.message : "");
-  return normalizeUrl(veto?.[1] ?? current) ?? current;
 }
 
 export async function runSeoAudit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
@@ -143,14 +169,11 @@ async function audit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
   const { finalUrl, hops, robots, robotsTxt } = start;
   const origin = new URL(finalUrl).origin;
   const host = new URL(finalUrl).hostname;
+  const robotsFor = robotsCache(options, [[origin, robots]]);
 
   // Sitemaps: robots.txt Sitemap: lines (read even with --ignore-robots), else /sitemap.xml.
   const listed = robotsTxt && !/^\s*</.test(robotsTxt) ? parseRobots(robotsTxt).sitemaps : [];
-  const sitemaps = await readSitemaps(listed.length > 0 ? listed : [`${origin}/sitemap.xml`], {
-    proxy: options.proxy,
-    timeoutMs,
-    isAllowed: options.ignoreRobots ? undefined : robots.isAllowed,
-  });
+  const sitemaps = await readSitemaps(listed.length > 0 ? listed : [`${origin}/sitemap.xml`], { proxy: options.proxy, timeoutMs, robotsFor });
 
   // The start page was fetched to resolve it; the crawl reuses that response once.
   let prefetched = start.doc;
@@ -171,7 +194,7 @@ async function audit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
       concurrency: CONCURRENCY,
       includePatterns: options.include,
       excludePatterns: options.exclude,
-      ignoreRobots: options.ignoreRobots,
+      // robots is ALLOW_ALL("ignored") when --ignore-robots covers this host.
       robots,
       proxy: options.proxy,
       tail: sitemaps.urls.filter((u) => new URL(u.url).hostname === host).map((u) => u.url),
@@ -181,14 +204,15 @@ async function audit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
       return {
         page: { ...page, source: target.tail ? "sitemap" : "link" },
         links: page.status === 200 ? page.links : [],
-        finalUrl: page.finalUrl,
+        // Only a URL that answered counts as visited; a chain that stopped before it leaves it for later.
+        finalUrl: typeof page.status === "number" ? page.finalUrl : undefined,
       };
     },
     (target, err) => ({ ...emptyPage(target.url, target.url, statusFromError(err, 0), []), source: target.tail ? "sitemap" : "link" })
   );
   const pages = crawl.results;
 
-  const verified = await verifyTargets(pages, { origin, robots, timeoutMs, proxy: options.proxy, ignoreRobots: options.ignoreRobots });
+  const verified = await verifyTargets(pages, { origin, robotsFor, timeoutMs, proxy: options.proxy });
 
   const googlebot = robotsTxt && !/^\s*</.test(robotsTxt) ? parseRobots(robotsTxt, "googlebot").rules : [];
   const discovered = new Set<string>();
@@ -228,12 +252,12 @@ async function audit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
 /** Fetch canonical and hreflang targets the crawl did not reach, each under its own origin's robots.txt. */
 async function verifyTargets(
   pages: AuditPage[],
-  options: { origin: string; robots: Robots; timeoutMs: number; proxy?: string; ignoreRobots?: boolean }
+  options: { origin: string; robotsFor: (url: string) => Promise<Robots>; timeoutMs: number; proxy?: string }
 ): Promise<AuditPage[]> {
   const known = new Set<string>();
   for (const p of pages) {
     known.add(p.url);
-    known.add(p.finalUrl);
+    if (typeof p.status === "number") known.add(p.finalUrl);
   }
   const targets: string[] = [];
   const want = (url: string) => {
@@ -246,23 +270,18 @@ async function verifyTargets(
     for (const h of p.hreflang) if (h.href !== p.finalUrl) want(h.href);
   }
 
-  const robotsByOrigin = new Map<string, Promise<Robots>>([[options.origin, Promise.resolve(options.robots)]]);
-  const robotsFor = (origin: string) => {
-    if (!robotsByOrigin.has(origin)) robotsByOrigin.set(origin, loadRobots(origin, { proxy: options.proxy }).catch(() => ALLOW_ALL("none")));
-    return robotsByOrigin.get(origin)!;
-  };
-
   const out: AuditPage[] = new Array(targets.length);
   let next = 0;
   const worker = async () => {
     while (next < targets.length) {
       const i = next++;
       const url = targets[i];
-      const robots = await robotsFor(new URL(url).origin);
+      const robots = await options.robotsFor(url);
       if (!robots.isAllowed(url)) {
         out[i] = { ...emptyPage(url, url, "robots", []), source: "verify" };
         continue;
       }
+      // visitPage follows redirects only on the target's own host, so these rules cover every hop.
       const page = await visitPage(url, { origin: options.origin, timeoutMs: options.timeoutMs, proxy: options.proxy, allowRedirect: robots.isAllowed });
       out[i] = { ...page, source: "verify" };
     }

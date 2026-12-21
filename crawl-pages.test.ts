@@ -105,4 +105,22 @@ describe("crawlPages", () => {
     expect(seen.find((t) => t.url === "https://example.com/a")?.headers).toEqual({ Authorization: "x" });
     expect(seen.find((t) => t.url === "http://example.com/d")?.headers).toBeUndefined();
   });
+
+  test("wantLinks is false past maxDepth and for tail URLs", async () => {
+    const wants: Array<[string, boolean]> = [];
+    await crawlPages(
+      { startUrl: "https://example.com/", maxDepth: 1, maxPages: 50, concurrency: 1, robots: allowAll, tail: ["https://example.com/orphan"] },
+      async (target) => {
+        wants.push([target.url, target.wantLinks()]);
+        return { page: { url: target.url, depth: target.depth }, links: SITE[target.url] ?? [] };
+      },
+      fail
+    );
+    expect(wants).toEqual([
+      ["https://example.com/", true],
+      ["https://example.com/a", false],
+      ["https://example.com/b", false],
+      ["https://example.com/orphan", false],
+    ]);
+  });
 });

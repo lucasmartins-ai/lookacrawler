@@ -35,7 +35,11 @@ describe("runSeoAudit on the fixture site", () => {
   });
 
   test("redirect chain, linked 404 and robots-disallowed link", () => {
-    expect(rows("redirects")).toEqual([[`${site.base}/old`, "301 → 301", `${site.base}/new`, "200", "1"]]);
+    expect(rows("redirects")).toEqual([
+      [`${site.base}/old`, "301 → 301", `${site.base}/new`, "200", "1"],
+      [`${site.base}/chat`, "301", `${site.start.replace(/\/$/, "")}/elsewhere`, "other host, not followed", "1"],
+    ]);
+    expect(section("status").summary).toBe("1 page of 13 did not return 200 (1 more redirected to another host, not followed)");
     expect(rows("status", 1)).toContainEqual([`${site.base}/broken`, "404", `${site.base}/`]);
     expect(rows("links", 1)).toEqual([[`${site.base}/broken`, "404", `${site.base}/`, "1"]]);
     const fetched = report.sections.flatMap((s) => s.tables.flatMap((t) => t.rows.flat()));
@@ -45,6 +49,8 @@ describe("runSeoAudit on the fixture site", () => {
   test("titles, descriptions and H1", () => {
     expect(rows("title", 1)).toEqual([["Duplicate widget title for two pages", "2", `${site.base}/dup-a`, `${site.base}/dup-b`]]);
     expect(rows("description")).toContainEqual([`${site.base}/dup-b`, "missing", ""]);
+    // Measured on the whole text (371 characters), shown clipped.
+    expect(rows("description")).toContainEqual([`${site.base}/orphan`, "length 371 (aim for 70-165)", expect.stringMatching(/…$/)]);
     // /products canonicalises to /about, so it is not indexable and its two H1s are not counted.
     expect(rows("h1")).toEqual([]);
   });
@@ -79,6 +85,45 @@ describe("runSeoAudit on the fixture site", () => {
     const md = renderAuditMarkdown(report).replaceAll(String(site.server.port), "PORT");
     if (process.env.SEO_UPDATE_GOLDEN === "1") writeFileSync(GOLDEN, md);
     expect(md).toBe(readFileSync(GOLDEN, "utf8"));
+  });
+});
+
+describe("runSeoAudit start and robots edge cases", () => {
+  const serve = (routes: Record<string, { status?: number; location?: string; body?: string }>) =>
+    Bun.serve({
+      port: 0,
+      fetch(req) {
+        const r = routes[new URL(req.url).pathname] ?? { status: 404, body: "<html></html>" };
+        return new Response(r.location ? null : r.body ?? "", { status: r.status ?? 200, headers: { "Content-Type": "text/html", ...(r.location ? { Location: r.location } : {}) } });
+      },
+    });
+
+  test("a start URL that redirects to a 404 resolves to the 404", async () => {
+    process.env.LOOKACRAWLER_ALLOW_LOCAL = "true";
+    const server = serve({ "/old": { status: 301, location: "/missing" } });
+    try {
+      const out = await runSeoAudit({ url: `http://localhost:${server.port}/old` });
+      if (!out.ok) throw new Error(out.reason);
+      expect(out.data.scope.finalUrl).toBe(`http://localhost:${server.port}/missing`);
+    } finally {
+      delete process.env.LOOKACRAWLER_ALLOW_LOCAL;
+      server.stop(true);
+    }
+  });
+
+  test("--ignore-robots still reads the Sitemap: lines", async () => {
+    process.env.LOOKACRAWLER_ALLOW_LOCAL = "true";
+    const site = serveSite();
+    try {
+      const out = await runSeoAudit({ url: `${site.base}/`, ignoreRobots: true, maxPages: 5 });
+      if (!out.ok) throw new Error(out.reason);
+      expect(out.data.scope.robots).toBe("ignored");
+      // sitemap_index.xml from robots.txt and its two children, not the /sitemap.xml fallback.
+      expect(out.data.scope.sitemapFiles).toBe(3);
+    } finally {
+      delete process.env.LOOKACRAWLER_ALLOW_LOCAL;
+      site.server.stop(true);
+    }
   });
 });
 

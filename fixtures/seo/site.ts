@@ -34,7 +34,7 @@ export function sitePages(base: string): Record<string, { status?: number; locat
     "/": {
       body: `${head({ title: "Acme Widgets | Home of hand-made widgets", description: DESC, canonical: `${base}/`, extra: `<script type="application/ld+json">{"@type":"Organization","name":"Acme"}</script>` })}
 <body>${NAV}<h1>Acme Widgets</h1><p>We make widgets.</p>
-<a href="/old">Spring sale</a><a href="/broken">Catalogue</a><a href="/dup-a">Widget A</a><a href="/dup-b">Widget B</a><a href="/private/admin">Admin</a>
+<a href="/old">Spring sale</a><a href="/chat">Chat</a><a href="/broken">Catalogue</a><a href="/dup-a">Widget A</a><a href="/dup-b">Widget B</a><a href="/private/admin">Admin</a>
 <a href="${base.replace("http:", "https:")}/about">About (https)</a>
 <footer><a href="/no-google">Press</a></footer></body></html>`,
     },
@@ -46,6 +46,8 @@ export function sitePages(base: string): Record<string, { status?: number; locat
       body: `${head({ title: "Products from the Acme Widgets workshop", description: DESC, canonical: `${base}/about` })}<body>${NAV}<h1>Products</h1><h1>More products</h1></body></html>`,
     },
     "/old": { status: 301, location: "/older" },
+    // Leaves the host (localhost → 127.0.0.1): recorded, never followed.
+    "/chat": { status: 301, location: `${base.replace("localhost", "127.0.0.1")}/elsewhere` },
     "/older": { status: 301, location: "/new" },
     "/new": { body: `${head({ title: "The new spring sale page at Acme Widgets", description: DESC, canonical: `${base}/new` })}<body>${NAV}<h1>Sale</h1></body></html>` },
     "/dup-a": { body: `${head({ title: "Duplicate widget title for two pages", description: DESC, canonical: `${base}/dup-a` })}<body>${NAV}<h1>A</h1></body></html>` },
@@ -53,7 +55,7 @@ export function sitePages(base: string): Record<string, { status?: number; locat
     "/noindexed": {
       body: `${head({ title: "An old news page that should stay out", description: DESC, canonical: `${base}/noindexed`, extra: `<meta name="robots" content="noindex">` })}<body>${NAV}<h1>News</h1></body></html>`,
     },
-    "/orphan": { body: `${head({ title: "A page that nothing links to at all", description: DESC, canonical: `${base}/orphan` })}<body><h1>Orphan</h1></body></html>` },
+    "/orphan": { body: `${head({ title: "A page that nothing links to at all", description: `${DESC} `.repeat(4).trim(), canonical: `${base}/orphan` })}<body><h1>Orphan</h1></body></html>` },
     "/no-google": { body: `${head({ title: "Press room for journalists and editors", description: DESC, canonical: `${base}/no-google` })}<body>${NAV}<h1>Press</h1></body></html>` },
     "/pt/": {
       body: `${head({

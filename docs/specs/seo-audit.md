@@ -81,16 +81,22 @@ pages failed.
 
 ## Pipeline (`seo audit`)
 
-1. **Resolve the start URL.** One fetch with redirect hops recorded. The crawl
-   scope is the final host, so `example.com` redirecting to `www.example.com`
-   crawls `www.example.com`, and the hop is reported.
-2. **robots.txt, once.** `fetchRobotsTxt` for the final origin. The crawl obeys
-   the `lookacrawler` group, as `crawl` and `map` do (`--ignore-robots` skips it,
-   as there). The same text is parsed again for `googlebot`, and the report
-   lists discovered URLs that Googlebot may not fetch. Unreachable robots.txt
-   (429, 5xx, timeout) disallows everything, per RFC 9309.
-3. **Sitemaps.** `Sitemap:` lines from robots.txt, else `/sitemap.xml`. A
-   `<sitemapindex>` is followed one level. Caps: 50 sitemap files, 50,000 URLs.
+1. **Resolve the start URL.** One fetch with redirect hops recorded, under the
+   robots.txt of every origin it passes through (at most 4). The crawl scope is
+   the final host, so `example.com` redirecting to `www.example.com` crawls
+   `www.example.com`, and the hop is reported. A start that ends in a 404 or a
+   vetoed hop resolves to that URL.
+2. **robots.txt, once per origin.** One cache per audit. The crawl obeys the
+   `lookacrawler` group, as `crawl` and `map` do. `--ignore-robots` skips the
+   rules only on the start URL's host and its www twin; every other host is still
+   asked, and the file is still read for its `Sitemap:` lines. The final origin's
+   text is parsed again for `googlebot`, and the report lists discovered URLs that
+   Googlebot may not fetch. Unreachable robots.txt (429, 5xx, timeout) disallows
+   everything, per RFC 9309.
+3. **Sitemaps.** `Sitemap:` lines from robots.txt, else `/sitemap.xml`. Each
+   sitemap file, and each redirect hop on its way, is checked against its own
+   host's robots.txt; a sitemap may redirect across 3 hosts (apex to www to a
+   CDN). A `<sitemapindex>` is followed one level. Caps: 50 sitemap files, 50,000 URLs.
    Gzipped sitemaps are listed as not read. (`mapWebsite`'s `<loc>` regex treats
    index children as pages; `seo` has its own reader and `map` stays unchanged.)
 4. **Crawl.** The queue, robots check, include/exclude filters, visited set and
@@ -109,6 +115,12 @@ pages failed.
    crawled (another host, or past the budget) are fetched once each, under their
    own origin's robots.txt, to learn their status, canonical and hreflang set.
    Cap: 50 per run.
+
+   **Redirects off the host.** A crawled or verified page whose redirect leaves
+   the host it was requested on is recorded with status `offsite` and the first
+   off-host URL, and that URL is not fetched: the audit reads one host, and the
+   other host's robots.txt was never asked. The Redirects section lists it; Status
+   codes does not count it as failing; page checks never see another host's page.
 7. **Checks and report.** Pure functions over the page records
    (`seo/checks.ts`), then `seo/report.ts`.
 
@@ -124,10 +136,10 @@ internal links.
 | Field | How |
 |---|---|
 | `url`, `finalUrl` | requested URL, URL after redirects |
-| `status` | final HTTP status; 403/429/503 come back from `fetchDocument` as "Anti-Bot … HTTP Status NNN" and are parsed like `fetchRobotsTxt` does; else `timeout`, `blocked`, `robots`, `redirect_limit`, `error`. A non-HTML answer keeps its numeric status and has no HTML |
+| `status` | final HTTP status; 403/429/503 come back from `fetchDocument` as "Anti-Bot … HTTP Status NNN" and are parsed like `fetchRobotsTxt` does; else `timeout`, `blocked`, `robots`, `redirect_limit`, `offsite`, `error`. A non-HTML answer keeps its numeric status and has no HTML |
 | `redirects` | hops `{url, status}` in order; `redirect_limit` when more than 5 |
 | `noindex` | `meta[name=robots]` or `meta[name=googlebot]` contains `noindex`, or the `X-Robots-Tag` header does |
-| `title`, `description` | text, whitespace collapsed; description capped at 300 characters |
+| `title`, `description` | text, whitespace collapsed; description stored up to 1,000 characters (a longer one reads "1000+"); report cells clip both to 100 |
 | `canonicals` | every `link[rel=canonical]` href, resolved against the final URL |
 | `hreflang` | `link[rel=alternate][hreflang]` pairs `{code, href}` from the head |
 | `lang` | `<html lang>` |
