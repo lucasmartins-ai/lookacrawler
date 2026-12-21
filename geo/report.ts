@@ -8,6 +8,9 @@ import { mentionsFor, type PageExtract, type PageFormat } from "./features.js";
 import type { BotRole } from "./bots-data.js";
 import type { BotsResult } from "./bots.js";
 import type { PageRow } from "./store.js";
+import { more, shortUrl, table } from "../report-format.js";
+
+export { shortUrl };
 
 export const MIN_GROUP = 10;
 const FORMATS: PageFormat[] = ["listicle", "comparison", "review", "guide", "forum", "video", "product", "other"];
@@ -302,23 +305,8 @@ function round2(n: number): number {
 
 // ---------------------------------------------------------------- Markdown
 
-export function shortUrl(url: string): string {
-  const u = new URL(url);
-  const text = `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}${u.search}`;
-  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
-}
-
 const pct = (n: number | null) => (n === null ? "?" : `${Math.round(n * 100)}%`);
 const yesNo = (b: boolean | null) => (b === null ? "?" : b ? "yes" : "no");
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s+/g, " ");
-
-function table(header: string[], rows: string[][]): string {
-  return [`| ${header.join(" | ")} |`, `|${header.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
-}
-
-function more(total: number, limit: number): string {
-  return total > limit ? `\n${total - limit} more rows (raise --limit).` : "";
-}
 
 function renderMarkdown(d: ReportData, limit: number): string {
   const out: string[] = [];
