@@ -97,3 +97,44 @@ Phase 1: Setup & Protocol Core [COMPLETED]
 - [x] Support HTTP/SSE transport mode (`--transport sse --port 3000`) alongside `stdio` transport for remote server deployments.
 - [x] Add CLI test suite (`cli.test.ts`) and npm CLI scripts.
 
+---
+
+## Organic Growth Suite (Planned)
+
+LookaCrawler grows from page extraction into a toolkit for organic distribution: AI answers (GEO/AEO), Google search (SEO) and the skills an agent needs to act on both. Each phase below is its own sub-project with its own spec, tests and PR.
+
+Design rules for every phase:
+
+- Lightweight: no new runtime dependency when a few lines do the job, bounded concurrency, and pages processed one at a time without holding raw HTML after its features are stored.
+- Rust where it pays: hot paths (HTML parsing, large-file parsing) go into the existing `rust-extractor` crate as accelerators. A TypeScript path stays as the fallback, because CI, the Dockerfile and the release binaries do not build the crate today. Each Rust piece ships with a parity test against its fallback and a local benchmark before anyone claims a speedup.
+- Token economy at the MCP surface: one tool per module, selected by an `action` parameter, compact output by default and full detail only on request. Inputs pass as file paths, so the model never reads raw payloads.
+- Deterministic core: commands return counts and tables. The calling model writes advice, through the module's skill.
+- Brand data stays out of this repository: prompts, competitors and captures live in the operator's own config. The repo ships synthetic examples only.
+
+Data sources carry a label: **free**, **own key** (the operator's credentials, no charge or a free quota) or **paid** (optional adapter, never required). "Checked" means we read the vendor's own page on the date given; "unverified" means only secondary sources so far.
+
+### Phase 10: AI search visibility, GEO/AEO (Status: SPEC)
+Spec: [`docs/specs/geo-ai-search.md`](docs/specs/geo-ai-search.md).
+- [ ] Ingest saved ChatGPT conversation JSON and HAR files into one capture format (free).
+- [ ] Fetch every retrieved and cited page, extract page features, compare cited against dropped pages.
+- [ ] AI crawler access check: robots.txt rules per AI user agent, `llms.txt`, text that only renders with JavaScript (free; agent tokens checked 2026-12-21).
+- [ ] Compact report plus the `ai-search-audit` skill.
+- [ ] Later: API adapters for repeated runs (OpenAI web search, Gemini grounding; own key, docs not yet re-read) and an import of Bing Webmaster Tools AI Performance exports (free; no API reported as of early 2026, unverified).
+
+### Phase 11: Technical and on-page SEO audit (Status: PLANNED)
+- [ ] Extend `audit` to a site crawl through `crawlWebsite`: titles, meta descriptions, canonicals, hreflang pairs (pt-BR/en-GB sites), status codes, redirect chains, internal links and orphan pages, sitemap coverage, schema.org types (free).
+- [ ] Move `competitor-intelligence.ts` off JSDOM onto the shared page-features pass from Phase 10.
+- [ ] Core Web Vitals through the PageSpeed Insights API (own key; not re-checked).
+
+### Phase 12: Keyword and demand research (Status: PLANNED)
+- [ ] Google Search Console API for the operator's own sites: queries, impressions, clicks, average position (own key; not re-checked).
+- [ ] Query expansion from Google autocomplete suggestions (free; unofficial endpoint, rate limits apply).
+- [ ] Google Trends: CSV import from trends.google.com first (free); an adapter for the official Trends API once the operator has access, since Google still limits it to approved alpha testers (unverified for late 2026).
+- [ ] Search volume: no free source exists. Optional paid provider adapter only.
+- [ ] Feed GEO fan-out queries and TikTok Creative Center trends (`tiktok.ts`) into the same keyword list.
+
+### Phase 13: Skills and agent distribution (Status: PLANNED)
+- [ ] Each module ships a `skills/<name>/SKILL.md` in the Agent Skills format, written fresh for this public repo. Portability across Claude Code, Codex, Gemini CLI and others rests on secondary sources so far (unverified).
+- [ ] `lookacrawler skills install --target <agent>` links the skills into the agent's skill folder.
+- [ ] A combined `organic-plan` skill that reads the GEO, SEO and keyword outputs and writes one prioritized plan.
+
