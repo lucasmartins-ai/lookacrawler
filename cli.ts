@@ -114,7 +114,8 @@ Options for 'seo audit':
   --max-depth <n>             Link depth from the start URL (default: 5).
   --include <pattern>         Crawl only URLs containing this (* is a wildcard).
   --exclude <pattern>         Skip URLs containing this.
-  --ignore-robots             Skip robots.txt on the audited site. Only for a site you own.
+  --ignore-robots             Skip robots.txt rules on the start host and its www twin (Sitemap: lines
+                              are still read; other hosts are still asked). Only for a site you own.
   --limit <n>                 Rows per table (default: 15).
   --format <md|json>          Markdown report (default) or one JSON envelope.
   --output, -o <file>         Write the report to a file.

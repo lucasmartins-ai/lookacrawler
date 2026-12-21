@@ -833,7 +833,7 @@ Markdown text by default; format "json" returns {ok:true, data}. Failures: {ok:f
         maxDepth: z.number().int().min(0).max(20).optional().describe("audit: link depth (default: 5)."),
         include: z.array(z.string().min(1).max(200)).max(20).optional().describe("audit: crawl only URLs containing one of these (* is a wildcard)."),
         exclude: z.array(z.string().min(1).max(200)).max(20).optional().describe("audit: skip URLs containing one of these."),
-        ignoreRobots: z.boolean().optional().describe("audit: skip robots.txt on the audited site; only for a site you own."),
+        ignoreRobots: z.boolean().optional().describe("audit: skip robots.txt rules on the start host and its www twin (other hosts are still asked); only for a site you own."),
         strategy: z.enum(["mobile", "desktop"]).default("mobile").optional().describe("vitals: device (default: mobile)."),
         format: z.enum(["md", "json"]).default("md").optional(),
         limit: z.number().int().min(1).max(500).optional().describe("audit: rows per table (default: 15)."),

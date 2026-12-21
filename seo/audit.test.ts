@@ -111,6 +111,23 @@ describe("runSeoAudit start and robots edge cases", () => {
     }
   });
 
+  test("--ignore-robots covers the start host only, not the host it redirects to", async () => {
+    process.env.LOOKACRAWLER_ALLOW_LOCAL = "true";
+    const site = serveSite();
+    try {
+      // site.start is 127.0.0.1, which redirects to localhost: another host, so its robots.txt applies.
+      const out = await runSeoAudit({ url: site.start, ignoreRobots: true });
+      if (!out.ok) throw new Error(out.reason);
+      expect(out.data.scope.finalUrl).toBe(`${site.base}/`);
+      expect(out.data.scope.robots).toBe("applied");
+      const cells = out.data.sections.flatMap((s) => s.tables.flatMap((t) => t.rows.flat()));
+      expect(cells.some((c) => c.includes("/private"))).toBe(false);
+    } finally {
+      delete process.env.LOOKACRAWLER_ALLOW_LOCAL;
+      site.server.stop(true);
+    }
+  });
+
   test("--ignore-robots still reads the Sitemap: lines", async () => {
     process.env.LOOKACRAWLER_ALLOW_LOCAL = "true";
     const site = serveSite();
