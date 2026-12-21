@@ -29,7 +29,7 @@ Commands:
   enrich-batch <file>         Enrich every website listed in a JSON file ({title, website}[]).
   social <sub> ...            Read/write Facebook & Instagram through the logged-in
                               Antigravity browser bridge (127.0.0.1:8765).
-  audit <url>                 SEO / conversion audit of a site (no API keys).
+  audit <url>                 SEO / conversion audit of one page (no API keys). Whole site: seo audit.
   intel --site <url> --niche <n> --loc <l>
                               Audit + Maps competitor review + deterministic growth plan.
   gtm --niche <n> [--loc <l>] Maps discovery -> enrichment -> outreach draft -> JSONL/CSV file.
@@ -48,6 +48,9 @@ Commands:
   geo analyze <file...>       AI search (GEO) report from saved ChatGPT captures: fan-out queries,
                               cited and dropped pages, placement targets. --config <brand.json>.
   geo bots <url|domain>       Which AI crawlers robots.txt lets in, llms.txt, --js for JS-only text.
+  seo audit <url>             Technical SEO audit of one site: status codes, redirects, titles,
+                              descriptions, canonicals, hreflang, internal links, orphans, sitemaps.
+  seo vitals <url>            Core Web Vitals (field and lab) from the PageSpeed Insights API.
   daemon <start|stop|status>  Manage the Maps scraper web-mode daemon (127.0.0.1 only).
   serve                       Start the MCP server (stdio or SSE HTTP transport).
   --help, -h                  Show this help text.
@@ -105,6 +108,22 @@ Options for 'audit':
   --name <company>            Company name (default: taken from <title>).
   --mode <fast|deep>          Fetch mode (default: fast).
   --output, -o <file>         Write JSON output to a file.
+
+Options for 'seo audit':
+  --max-pages <n>             Page budget (default: 100, max 1000).
+  --max-depth <n>             Link depth from the start URL (default: 5).
+  --include <pattern>         Crawl only URLs containing this (* is a wildcard).
+  --exclude <pattern>         Skip URLs containing this.
+  --ignore-robots             Skip robots.txt on the audited site. Only for a site you own.
+  --limit <n>                 Rows per table (default: 15).
+  --format <md|json>          Markdown report (default) or one JSON envelope.
+  --output, -o <file>         Write the report to a file.
+
+Options for 'seo vitals':
+  --strategy <mobile|desktop> Device to test (default: mobile).
+  --format <md|json>          Markdown report (default) or one JSON envelope.
+  Key: LOOKACRAWLER_PAGESPEED_KEY (Google Cloud API key, PageSpeed Insights API enabled).
+  Calls without a key are often refused with HTTP 429.
 
 Options for 'intel':
   --site <url>                Your (or your client's) website. Required.
@@ -835,6 +854,49 @@ async function runCli() {
     process.exit(1);
   }
 
+  if (command === "seo") {
+    const [sub, target] = positionalUrls;
+    const format = getOption(args, "--format") === "json" ? "json" : "md";
+    const num = (flag: string) => (getOption(args, flag) !== undefined ? Number(getOption(args, flag)) : undefined);
+    // JSON goes out minified: the envelope is for programs, the Markdown is for reading.
+    const emitEnvelope = (value: unknown) => emitText(args, `${JSON.stringify(value)}\n`, "SEO output");
+    if (sub === "audit" && target) {
+      const { runSeoAudit } = await import("./seo/audit.js");
+      const { renderAuditMarkdown } = await import("./seo/report.js");
+      const include = getOption(args, "--include");
+      const exclude = getOption(args, "--exclude");
+      const result = await runSeoAudit({
+        url: target,
+        maxPages: num("--max-pages"),
+        maxDepth: num("--max-depth"),
+        include: include ? [include] : undefined,
+        exclude: exclude ? [exclude] : undefined,
+        ignoreRobots: args.includes("--ignore-robots"),
+        limit: num("--limit"),
+      });
+      if (!result.ok) {
+        await emitEnvelope(result);
+        process.exit(1);
+      }
+      if (format === "md") await emitText(args, renderAuditMarkdown(result.data), "SEO report");
+      else await emitEnvelope(result);
+      return;
+    }
+    if (sub === "vitals" && target) {
+      const { runVitals, renderVitalsMarkdown } = await import("./seo/vitals.js");
+      const result = await runVitals({ url: target, strategy: getOption(args, "--strategy") });
+      if (!result.ok) {
+        await emitEnvelope(result);
+        process.exit(1);
+      }
+      if (format === "md") await emitText(args, renderVitalsMarkdown(result.data), "Vitals report");
+      else await emitEnvelope(result);
+      return;
+    }
+    await emitEnvelope({ ok: false, status: "invalid_input", reason: "usage: lookacrawler seo audit <url> [--max-pages N] [--max-depth N] | seo vitals <url> [--strategy mobile|desktop]" });
+    process.exit(1);
+  }
+
   if (command === "daemon") {
     const { getMapsDaemonStatus, startMapsDaemon, stopMapsDaemon } = await import("./maps-daemon.js");
     const sub = positionalUrls[0];
@@ -986,6 +1048,7 @@ function getPositionalArgs(args: string[], command: string): string[] {
     "--config",
     "--format",
     "--max-age",
+    "--strategy",
   ]);
 
   const positional: string[] = [];

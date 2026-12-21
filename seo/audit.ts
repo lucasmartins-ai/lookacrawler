@@ -3,7 +3,7 @@
  * host with a raw-HTML visitor, fetch canonical and hreflang targets the crawl
  * missed, then run the checks. Nothing is stored.
  */
-import { crawlPages } from "../crawler.js";
+import { compileUrlPatterns, crawlPages } from "../crawler.js";
 import { failureEnvelope, type FailureStatus } from "../errors.js";
 import { fetchDocument, type FetchedDocument } from "../extractor.js";
 import { fetchRobotsTxt, isPathAllowed, loadRobots, normalizeRobotsPath, parseRobots, robotsFromText, type Robots } from "../robots.js";
@@ -111,6 +111,21 @@ function lastTarget(err: unknown, current: string): string {
 }
 
 export async function runSeoAudit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
+  try {
+    // Bad patterns are input errors, found before any request.
+    compileUrlPatterns(options.include ?? [], "include");
+    compileUrlPatterns(options.exclude ?? [], "exclude");
+  } catch (err) {
+    return { ok: false, status: "invalid_input", reason: err instanceof Error ? err.message : String(err) };
+  }
+  try {
+    return await audit(options);
+  } catch (err) {
+    return failureEnvelope(err);
+  }
+}
+
+async function audit(options: SeoAuditOptions): Promise<SeoAuditOutcome> {
   const clock = options.clock ?? Date.now;
   const began = clock();
   const maxPages = clamp(options.maxPages, MAX_PAGES_DEFAULT, 1, MAX_PAGES_CAP);
