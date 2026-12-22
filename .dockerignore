@@ -7,5 +7,6 @@ dist
 google-maps-scraper/maps-leads
 google-maps-scraper/webdata
 google-maps-scraper/dados
+rust-extractor/target
 .env
 .env.*

@@ -1,8 +1,9 @@
 /**
  * GTM pipeline: Maps discovery -> enrichment -> outreach copy draft -> sink.
  *
- * Draft only. Nothing is sent and nothing leaves the machine except the
- * crawler's own guarded fetches. Copy states only what was observed (name,
+ * Draft only: no message is sent. With a TypeSafe key, the niche, the lead names
+ * and categories, and names found on their sites go to api.typesafe.ai (see
+ * jev.ts; LOOKACRAWLER_JEV=off stops it). Copy states only what was observed (name,
  * city, Google rating) and is linted by anti-slop-linter; review before use.
  */
 
@@ -27,7 +28,7 @@ export interface GtmOptions {
   mode?: "fast" | "deep";
   concurrency?: number;
   /** Lead source; defaults to the Maps scraper. Injectable so tests stay offline. */
-  discover?: (query: string, opts: { limit: number }) => Promise<{ data: GoogleMapsLead[]; total: number }>;
+  discover?: (query: string, opts: { limit: number }) => Promise<{ data: GoogleMapsLead[]; total: number; success?: boolean; error?: string }>;
   /** Skip leads Jev judges outside the niche before crawling them (default on; no-op without a key). */
   nicheGate?: boolean;
   /** Jev judgment function; injectable so tests stay offline. */
@@ -175,6 +176,8 @@ export async function runGtmPipeline(options: GtmOptions): Promise<GtmResult> {
   const concurrency = Math.max(1, Math.min(5, options.concurrency ?? 3));
 
   const found = await (options.discover ?? discoverLocalLeads)(query, { limit });
+  // Zero leads from a search that failed must not overwrite a lead file as if it were the answer.
+  if (found.success === false) throw new Error(found.error || "Google Maps search failed");
   const ask = options.ask ?? jevAsk;
   const { keep: leads, skipped } =
     options.nicheGate === false

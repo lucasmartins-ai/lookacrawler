@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -8,13 +8,14 @@ import { getCachedPage, setCachedPage, buildCacheKey, db } from "./cache.js";
 import { validateTargetUrl } from "./security.js";
 import { getMetrics, recordMetric } from "./metrics.js";
 import { checkSseRequest, corsHeaders, resolveSseSecurity } from "./sse-security.js";
+import pkg from "./package.json";
 
 // The extraction pipeline (jsdom + playwright) takes ~2.5s to import. Loading it
 // on first use lets the MCP handshake complete immediately, the same way the
 // contacts/places/maps tools are already loaded.
 const loadExtractor = () => import("./extractor.js");
 
-const SERVER_VERSION = "1.1.2";
+const SERVER_VERSION = pkg.version;
 
 function hasEntries(obj?: Record<string, any>): boolean {
   return Boolean(obj && Object.keys(obj).length > 0);
@@ -291,7 +292,8 @@ How to use
 - Use for product listings, news/metadata, schema-driven extraction, and any time you need fields instead of prose.
 - schema keys become the JSON keys; values are CSS selectors. Leave schema empty to get metadata only.
 - include_metadata (default true) adds the Open Graph / author / date block. Set false for a lean result.
-- mode/css_selector/headers/cookies/proxy behave exactly as in extract_web_content.
+- include_markdown (default false) adds the page content as Markdown, scoped by css_selector.
+- mode/headers/cookies/proxy behave exactly as in extract_web_content.
 
 Returns
 JSON object with the requested fields (and/or metadata). Missing selectors are omitted rather than failing the whole call. Non-http or private URLs fail with isError: true.`,
@@ -305,6 +307,10 @@ JSON object with the requested fields (and/or metadata). Missing selectors are o
           .boolean()
           .default(true)
           .describe("Whether to extract Open Graph tags, canonical URL, author, and date metadata (default: true)."),
+        include_markdown: z
+          .boolean()
+          .default(false)
+          .describe("Also return the page content as Markdown (default: false)."),
         mode: z
           .enum(["fast", "deep"])
           .default("fast")
@@ -312,7 +318,7 @@ JSON object with the requested fields (and/or metadata). Missing selectors are o
         css_selector: z
           .string()
           .optional()
-          .describe("Optional CSS selector to scope content before processing."),
+          .describe("Optional CSS selector to scope the Markdown (only with include_markdown)."),
         headers: z
           .record(z.string(), z.string())
           .optional()
@@ -331,7 +337,7 @@ JSON object with the requested fields (and/or metadata). Missing selectors are o
           .describe("Maximum retry attempts (default: 3)."),
       },
     },
-    async ({ url, schema, include_metadata, mode, css_selector, headers, cookies, proxy, max_retries }) => {
+    async ({ url, schema, include_metadata, include_markdown, mode, css_selector, headers, cookies, proxy, max_retries }) => {
       try {
         await validateTargetUrl(url);
         const bypassCache = Boolean(hasEntries(headers) || hasEntries(cookies) || proxy);
@@ -339,7 +345,7 @@ JSON object with the requested fields (and/or metadata). Missing selectors are o
           url,
           mode,
           cssSelector: css_selector,
-          variant: { schema, include_metadata },
+          variant: { schema, include_metadata, include_markdown },
         });
         if (!bypassCache) {
           const cached = getCachedPage(cacheKey);
@@ -354,6 +360,7 @@ JSON object with the requested fields (and/or metadata). Missing selectors are o
           mode,
           schema,
           includeMetadata: include_metadata,
+          includeMarkdown: include_markdown,
           cssSelector: css_selector,
           headers,
           cookies,
@@ -1120,7 +1127,7 @@ async function main() {
       await session.server.close().catch(() => {});
     };
 
-    const httpServer = createServer(async (req, res) => {
+    const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       for (const [name, value] of Object.entries(corsHeaders(req, security))) {
         res.setHeader(name, value);
       }
@@ -1138,7 +1145,13 @@ async function main() {
         return;
       }
 
-      const url = new URL(req.url || "", "http://localhost");
+      // "GET //" and the like: a request line can hold what URL refuses to parse.
+      const url = URL.parse(req.url || "/", "http://localhost");
+      if (!url) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid request URL" }));
+        return;
+      }
       if (url.pathname === "/health" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ status: "ok", metrics: getMetrics() }));
@@ -1183,6 +1196,25 @@ async function main() {
         res.writeHead(404, { "Content-Type": "text/plain" });
         res.end("Not Found");
       }
+    };
+
+    // One bad request must not end the process: an async handler that rejects
+    // here would be an unhandled rejection.
+    const httpServer = createServer((req, res) => {
+      handleRequest(req, res).catch((error) => {
+        console.error("[lookacrawler] Request failed:", error);
+        if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" });
+        if (!res.writableEnded) res.end(JSON.stringify({ error: "Internal server error" }));
+      });
+    });
+
+    httpServer.on("error", (error: NodeJS.ErrnoException) => {
+      console.error(
+        error.code === "EADDRINUSE"
+          ? `[lookacrawler] Port ${port} is already in use on ${host}. Stop the other process or pass --port <n>.`
+          : `[lookacrawler] SSE server failed: ${error.message}`
+      );
+      process.exit(1);
     });
 
     httpServer.listen(port, host, () => {

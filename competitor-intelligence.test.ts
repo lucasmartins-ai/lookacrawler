@@ -87,6 +87,16 @@ describe("analyzeCompetitors + generateGrowthPlan (offline)", () => {
     { title: "Rival Dois", review_rating: 4.1, review_count: 10 },
   ];
 
+  test("a failed Maps search keeps the site audit and says the competitors are missing", async () => {
+    const audit = auditHtml("<html><head><title>Acme</title></head><body><h1>Acme</h1></body></html>", "https://acme.example/");
+    const discover = async () => ({ success: false, error: "Timed out while searching Google Maps.", data: [], total: 0 });
+    const a = await analyzeCompetitors(audit, "dentista", "Goiânia", { discover });
+    expect(a.competitors).toEqual([]);
+    expect(a.competitorsError).toContain("Timed out while searching Google Maps.");
+    const ok = await analyzeCompetitors(audit, "dentista", "Goiânia", { discover: async () => ({ success: true, data: [], total: 0 }) });
+    expect(ok.competitorsError).toBeUndefined();
+  });
+
   test("reviews competitors from injected leads and derives gaps", async () => {
     const audit = auditHtml(GOOD, "https://studio.example/");
     const a = await analyzeCompetitors(audit, "dentista", "Goiânia", { competitors: leads(), locale: "pt" });

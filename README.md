@@ -246,6 +246,16 @@ fallback). Without it, `maps` fails fast with a clear message; `extract`,
 `crawl`, `contacts`, `places` and `enrich` are unaffected. Pass `--email` to let
 the scraper extract public emails during discovery.
 
+## Optional AI judgments (Jev)
+
+With a TypeSafe key (`TYPESAFE_API_KEY`, or the macOS Keychain item `typesafe`),
+`gtm` drops leads that clearly miss the niche, and `gtm`, `enrich` and
+`enrich-batch` pick the decision maker among the names found on a site. For that they send the
+niche and location, lead names and categories, person names and short page
+excerpts around them to `https://api.typesafe.ai`. Without a key nothing is
+sent and the commands keep every lead and name. `LOOKACRAWLER_JEV=off` turns it
+off even with a key.
+
 ## Proxies and TLS
 
 - **Rotating proxies.** Export `LOOKACRAWLER_PROXIES` with a comma or whitespace separated list of URLs. Every request without an explicit `--proxy` pulls the next entry, so one blocked IP does not stop the run.
@@ -261,6 +271,7 @@ the scraper extract public emails during discovery.
 | `LOOKACRAWLER_SSE_ALLOW_UNAUTHENTICATED` | `true` disables the token requirement on non-loopback binds. Only for isolated networks. |
 | `LOOKACRAWLER_SSE_MAX_SESSIONS` | Maximum concurrent SSE clients (each gets its own MCP session). Default `16`; further connections get `503` until one disconnects. |
 | `LOOKACRAWLER_MAX_BROWSERS` | Maximum concurrent Chromium processes (one per distinct proxy). Default `4`; idle ones are closed after `LOOKACRAWLER_BROWSER_IDLE_MS` (default 120000). |
+| `LOOKACRAWLER_NO_SANDBOX` | `1` starts Chromium without its sandbox. Only for a container or VM you trust; the Docker image sets it. |
 
 Every outbound connection goes through a built-in loopback egress guard that
 resolves each destination once, refuses private, link-local and loopback
@@ -309,13 +320,21 @@ that names the field, never a silent no-op:
 ## Single binary
 
 Tagged releases attach `lookacrawler-darwin-arm64` and `lookacrawler-linux-x64`
-(with `SHA256SUMS`). Build them yourself with `bun run build:darwin-arm64` or
-`bun run build:linux-x64` (output in `dist/`). Fast mode, `map`, `crawl`,
+(with `SHA256SUMS`). Each one carries the Rust extractor, which is faster than the
+TypeScript one; pages it cannot process go to the TypeScript extractor. The two
+write the same content with small Markdown differences (`-` or `*` for list items,
+the language after a code fence).
+Build them yourself with `bun run build:rust`, then `bun run build:darwin-arm64`
+or `bun run build:linux-x64` on that same system (output in `dist/`). Fast mode, `map`, `crawl`,
 `contacts`, `serve` and `init` work from the binary alone. Playwright is not
 bundled: deep mode needs `npm i playwright && npx playwright install chromium`
 in a folder you choose, with `LOOKACRAWLER_PLAYWRIGHT_DIR` set to that folder
 (or the `node_modules` beside the binary). The binary never loads Playwright
 from the working directory, so a project you open cannot plant its own copy.
+
+From source, `bun run build:rust` (needs Rust) is enough: the next run finds the
+library. `LOOKACRAWLER_RUST_LIB` points to a library elsewhere, and
+`LOOKACRAWLER_DISABLE_RUST=1` goes back to the TypeScript extractor.
 
 ## Docker
 
@@ -326,7 +345,8 @@ docker run -p 3000:3000 -e LOOKACRAWLER_SSE_TOKEN="$(openssl rand -hex 24)" look
 
 The container listens on `0.0.0.0`, so a token is always required. Without
 `LOOKACRAWLER_SSE_TOKEN` it generates a random one on each start and prints it
-in the container logs.
+in the container logs. It runs as an unprivileged user and includes the Rust
+extractor, Chromium and the Maps engine.
 
 ## How it compares
 
@@ -371,7 +391,7 @@ same fetch path, so the egress guard, per-host rate limit and response cap apply
 to them too. Each has a spec in [`docs/specs/`](docs/specs/).
 
 ```bash
-bun test --timeout 30000
+bun run test
 LOOKACRAWLER_DB_PATH=:memory: bun benchmark-live.ts   # the token numbers above
 ```
 

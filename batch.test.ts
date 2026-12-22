@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { crawlWebsite } from "./crawler.js";
 import { batchExtract } from "./extractor.js";
 
 describe("Batch Extraction (extractor.ts)", () => {
@@ -105,5 +106,13 @@ describe("Batch Extraction (extractor.ts)", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("limits that would start no worker", () => {
+  test.each([NaN, 0])("%p is refused by batch and crawl", async (concurrency) => {
+    await expect(batchExtract({ urls: ["https://example.com/"], concurrency })).rejects.toThrow("concurrency must be 1 or more");
+    await expect(crawlWebsite({ startUrl: "https://example.com/", concurrency })).rejects.toThrow("concurrency must be 1 or more");
+    await expect(crawlWebsite({ startUrl: "https://example.com/", maxPages: concurrency })).rejects.toThrow("maxPages must be 1 or more");
   });
 });

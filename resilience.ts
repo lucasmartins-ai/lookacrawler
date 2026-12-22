@@ -1,3 +1,4 @@
+import { classifyFailure } from "./errors.js";
 import { recordMetric } from "./metrics.js";
 
 /**
@@ -19,30 +20,76 @@ const CHALLENGE_SIGNATURES = [
   "checking your browser before accessing",
   "verify you are human",
   "cf-browser-verification",
-  "cf-chl-",
-  "cf-turnstile",
-  // Cloudflare's "Verify you are human" turnstile gate.
-  "cf-turnstile-widget",
   "cloudflarecaptcha",
-  "challenges.cloudflare.com",
   "ddos-guard",
+  "<form id=\"challenge-form\"",
+  "<form id='challenge-form'",
   // DataDome / PerimeterX / Akamai interstitial copy. These pages render no
   // captcha widget, so the DOM-marker check below misses them entirely.
   "enable javascript and cookies to continue",
 ];
 
+/**
+ * CAPTCHA widgets. A challenge page has one, and so does an ordinary contact
+ * form, so these count as a block only when the page has almost no text of its
+ * own (see CHALLENGE_MAX_TEXT).
+ */
 const CAPTCHA_DOM_MARKERS = [
-  "class=\"cf-turnstile\"",
-  "class='cf-turnstile'",
-  "id=\"cf-turnstile\"",
-  "id='cf-turnstile'",
+  "cf-turnstile",
+  "challenges.cloudflare.com",
   "class=\"g-recaptcha\"",
   "class='g-recaptcha'",
   "class=\"h-captcha\"",
   "class='h-captcha'",
-  "<form id=\"challenge-form\"",
-  "<form id='challenge-form'",
 ];
+
+/** Visible characters (spaces excluded) from which a page has content of its own: about 50 words. */
+const CHALLENGE_MAX_TEXT = 300;
+
+/** Elements whose text the reader never sees. */
+const HIDDEN_TEXT_TAGS = ["script", "style", "noscript", "template", "title"];
+
+/**
+ * Whether `lowerHtml` shows at least `min` non-space characters. One forward
+ * scan that stops at `min`: the input is whatever the site sent, so no regex
+ * that can backtrack.
+ */
+function hasVisibleText(lowerHtml: string, min: number): boolean {
+  let seen = 0;
+  let i = 0;
+  while (i < lowerHtml.length) {
+    const lt = lowerHtml.indexOf("<", i);
+    const end = lt === -1 ? lowerHtml.length : lt;
+    for (; i < end; i++) {
+      if (lowerHtml.charCodeAt(i) > 32 && ++seen >= min) return true;
+    }
+    if (lt === -1) return false;
+    let next: number;
+    if (lowerHtml.startsWith("<!--", lt)) {
+      next = lowerHtml.indexOf("-->", lt + 4);
+    } else {
+      const hidden = HIDDEN_TEXT_TAGS.find(
+        (tag) => lowerHtml.startsWith(tag, lt + 1) && !/[a-z0-9-]/.test(lowerHtml.charAt(lt + 1 + tag.length))
+      );
+      const from = hidden ? lowerHtml.indexOf(`</${hidden}`, lt) : lt;
+      next = from === -1 ? -1 : lowerHtml.indexOf(">", from);
+    }
+    if (next === -1) return false; // unclosed: nothing after it is visible
+    i = lowerHtml.startsWith("-->", next) ? next + 3 : next + 1;
+  }
+  return false;
+}
+
+/**
+ * Cloudflare's challenge pages carry "cf-chl-*" ids. A rendered Turnstile
+ * widget adds "cf-chl-widget-*", which says nothing about the page around it.
+ */
+function hasChallengeId(lowerHtml: string): boolean {
+  for (let at = lowerHtml.indexOf("cf-chl-"); at !== -1; at = lowerHtml.indexOf("cf-chl-", at + 7)) {
+    if (!lowerHtml.startsWith("widget", at + 7)) return true;
+  }
+  return false;
+}
 
 /**
  * Inspect HTTP status code and HTML body for anti-bot or CAPTCHA blocks.
@@ -85,15 +132,18 @@ export function detectAntiBot(status: number, htmlContent: string): AntiBotCheck
     }
   }
 
-  // Check explicit captcha DOM widgets
-  for (const marker of CAPTCHA_DOM_MARKERS) {
-    if (lowerHtml.includes(marker.toLowerCase())) {
-      return {
-        isBlocked: true,
-        reason: `Interactive CAPTCHA widget detected: "${marker}"`,
-        isRetryable: false,
-      };
-    }
+  if (hasChallengeId(lowerHtml)) {
+    return { isBlocked: true, reason: `Anti-bot / CAPTCHA signature detected: "cf-chl-"`, isRetryable: false };
+  }
+
+  // A captcha widget is a block only when there is no page around it.
+  const widget = CAPTCHA_DOM_MARKERS.find((marker) => lowerHtml.includes(marker));
+  if (widget && !hasVisibleText(lowerHtml, CHALLENGE_MAX_TEXT)) {
+    return {
+      isBlocked: true,
+      reason: `Interactive CAPTCHA widget detected: "${widget}"`,
+      isRetryable: false,
+    };
   }
 
   // Check page title for standalone block messages
@@ -226,8 +276,21 @@ export interface RetryOptions {
   backoffFactor?: number;
 }
 
+/** Longest server-requested wait we sit through. Beyond it, failing now is more useful. */
+const MAX_RETRY_AFTER_MS = 15_000;
+
+/** `Retry-After` (seconds or an HTTP date) in milliseconds; undefined when absent or unreadable. */
+export function parseRetryAfter(value: string | null | undefined, now = Date.now()): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) return Number(raw) * 1000;
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
 /**
- * Retry an asynchronous function with exponential backoff
+ * Retry an asynchronous function with exponential backoff. An error carrying
+ * `retryAfterMs` (the server's Retry-After) waits at least that long.
  */
 export async function retryWithBackoff<T>(
   fn: () => Promise<T>,
@@ -272,13 +335,18 @@ export async function retryWithBackoff<T>(
             // Same bytes, same parse result: retrying only repeats the expensive work.
             message.includes("PDF could not be parsed") ||
             // A robots.txt veto does not change between attempts.
-            message.includes("disallowed by robots.txt")) {
+            message.includes("disallowed by robots.txt") ||
+            // Nor does a hostname without a DNS record, or a malformed request.
+            ["dead_domain", "invalid_input"].includes(classifyFailure(message))) {
           throw error;
         }
       }
 
+      const retryAfterMs = Number(error?.retryAfterMs) || 0;
+      if (retryAfterMs > MAX_RETRY_AFTER_MS) throw error;
+
       recordMetric("retries");
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await new Promise((resolve) => setTimeout(resolve, Math.max(delay, retryAfterMs)));
       delay *= backoffFactor;
     }
   }

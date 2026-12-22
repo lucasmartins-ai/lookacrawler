@@ -84,7 +84,7 @@ export interface MapsScrapeOptions {
   geo?: string;
   radius?: number;
   extractEmails?: boolean;
-  /** Ask the scraper for extra reviews (`-extra-reviews`, ~+20s per query). CLI mode only. */
+  /** Ask the scraper for extra reviews (`-extra-reviews`, ~+20s per query). */
   extraReviews?: boolean;
   preferDaemon?: boolean;
   daemonPort?: number;
@@ -238,82 +238,109 @@ export async function checkMapsDaemonHealth(
   }
 }
 
+/** Undefined for null, "" and []: how the scraper writes a field it did not find. */
+function present<T>(value: T | null | undefined): T | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  return Array.isArray(value) && value.length === 0 ? undefined : value;
+}
+
 /**
- * Parse a CSV row returned by the daemon REST API into a GoogleMapsLead object.
+ * One scraper entry as a lead. The binary's JSON lines and the daemon's rows
+ * both come through here, so a lead has the same fields whichever produced it.
  */
-function parseDaemonRowToLead(row: string[], headerIndex: Map<string, number>): GoogleMapsLead {
-  const get = (key: string): string => {
-    const idx = headerIndex.get(key.toLowerCase());
-    return idx !== undefined && idx < row.length ? row[idx] || "" : "";
-  };
+function entryToLead(entry: Record<string, any>): GoogleMapsLead {
+  // A WhatsApp link the business listed itself beats one built from its phone.
+  const listed = Array.isArray(entry.link_sources)
+    ? entry.link_sources.find((ls: any) => ls?.link && /whatsapp\.com|wa\.me\//.test(ls.link))?.link
+    : undefined;
+  const phoneInfo = entry.phone ? describeWhatsApp(entry.phone, entry.address, entry.complete_address?.country) : undefined;
 
-  const parseJson = <T>(val: string, fallback: T): T => {
-    if (!val || val === "null") return fallback;
-    try {
-      return JSON.parse(val);
-    } catch {
-      return fallback;
-    }
-  };
-
-  const sanitizeNumber = (str: string): string => {
-    return str.replace(/^['"]|['"]$/g, "").trim();
-  };
-
-  const title = get("title");
-  const address = get("address");
-  const phone = sanitizeNumber(get("phone")) || undefined;
-  const rawCountry = parseJson<{ country?: string }>(get("complete_address"), {}).country;
-
-  const phoneInfo = phone ? describeWhatsApp(phone, address, rawCountry) : undefined;
-  const whatsappLink = phoneInfo?.link;
-
-  const rawLat = parseFloat(sanitizeNumber(get("latitude")));
-  const rawLon = parseFloat(sanitizeNumber(get("longitude")));
-  const rawRating = parseFloat(sanitizeNumber(get("review_rating")));
-  const rawReviews = parseInt(sanitizeNumber(get("review_count")), 10);
-
-  const rawEmails = get("emails");
-  let emails: string[] | undefined = undefined;
-  if (rawEmails) {
-    emails = rawEmails
-      .split(",")
-      .map((e) => e.trim())
-      .filter(Boolean);
-  }
-
-  const lead: GoogleMapsLead = {
-    input_id: get("input_id") || undefined,
-    link: get("link") || undefined,
-    cid: get("cid") || undefined,
-    title,
-    category: get("category") || undefined,
-    categories: parseJson<string[]>(
-      get("categories"),
-      get("category") ? [get("category")] : []
-    ),
-    address: address || undefined,
-    complete_address: parseJson(get("complete_address"), undefined),
-    open_hours: parseJson(get("open_hours"), undefined),
-    web_site: get("website") || undefined,
-    phone,
-    plus_code: get("plus_code") || undefined,
-    review_count: isNaN(rawReviews) ? undefined : rawReviews,
-    review_rating: isNaN(rawRating) ? undefined : rawRating,
-    reviews_per_rating: parseJson(get("reviews_per_rating"), undefined),
-    latitude: isNaN(rawLat) ? undefined : rawLat,
-    longitude: isNaN(rawLon) ? undefined : rawLon,
-    timezone: get("timezone") || undefined,
-    status: get("status") || undefined,
-    owner: parseJson(get("owner"), undefined),
-    featured_image: get("thumbnail") || undefined,
-    whatsapp_link: whatsappLink,
+  return {
+    input_id: present(entry.input_id),
+    link: present(entry.link),
+    cid: present(entry.cid),
+    place_id: present(entry.place_id),
+    title: entry.title,
+    category: present(entry.category),
+    categories: present(entry.categories),
+    address: present(entry.address),
+    complete_address: present(entry.complete_address),
+    open_hours: present(entry.open_hours),
+    web_site: present(entry.web_site),
+    phone: present(entry.phone),
+    plus_code: present(entry.plus_code),
+    review_count: present(entry.review_count),
+    review_rating: present(entry.review_rating),
+    reviews_per_rating: present(entry.reviews_per_rating),
+    latitude: present(entry.latitude),
+    longitude: present(entry.longitude),
+    timezone: present(entry.timezone),
+    status: present(entry.status),
+    owner: present(entry.owner),
+    // The bundled scraper calls it `thumbnail`.
+    featured_image: present(entry.featured_image) ?? present(entry.thumbnail),
+    whatsapp_link: listed ?? phoneInfo?.link,
+    whatsapp_source: listed ? "google" : phoneInfo?.link ? "phone" : undefined,
     phone_e164: phoneInfo?.valid ? phoneInfo.e164 : undefined,
     phone_type: phoneInfo?.type,
-    emails: emails && emails.length > 0 ? emails : undefined,
+    emails: present(entry.emails),
+    user_reviews: present(entry.user_reviews),
+    user_reviews_extended: present(entry.user_reviews_extended),
+    order_online: present(entry.order_online),
+    reservations: present(entry.reservations),
   };
+}
 
-  return lead;
+/** A row of the daemon's results (its CSV export, all strings) as a scraper entry. */
+function daemonRowToEntry(row: string[], headerIndex: Map<string, number>): Record<string, any> {
+  const get = (key: string): string => {
+    const value = row[headerIndex.get(key) ?? -1] ?? "";
+    // The export puts ' before cells a spreadsheet could run as a formula ("+55 62...", "-16.6").
+    return /^'\s*[=+\-@]/.test(value) ? value.slice(1) : value;
+  };
+  const json = (key: string): any => {
+    try {
+      return JSON.parse(get(key)) ?? undefined;
+    } catch {
+      return undefined; // empty or malformed cell
+    }
+  };
+  const number = (key: string): number | undefined => {
+    const value = parseFloat(get(key));
+    return Number.isNaN(value) ? undefined : value;
+  };
+  const list = (key: string): string[] => get(key).split(",").map((v) => v.trim()).filter(Boolean);
+
+  return {
+    input_id: get("input_id"),
+    link: get("link"),
+    cid: get("cid"),
+    place_id: get("place_id"),
+    title: get("title"),
+    category: get("category"),
+    categories: list("categories"),
+    address: get("address"),
+    complete_address: json("complete_address"),
+    open_hours: json("open_hours"),
+    // The export moves an Instagram profile given as the website to its own column.
+    web_site: get("website") || get("instagram"),
+    phone: get("phone"),
+    plus_code: get("plus_code"),
+    review_count: number("review_count"),
+    review_rating: number("review_rating"),
+    reviews_per_rating: json("reviews_per_rating"),
+    latitude: number("latitude"),
+    longitude: number("longitude"),
+    timezone: get("timezone"),
+    status: get("status"),
+    owner: json("owner"),
+    thumbnail: get("thumbnail"),
+    emails: list("emails"),
+    user_reviews: json("user_reviews"),
+    user_reviews_extended: json("user_reviews_extended"),
+    order_online: json("order_online"),
+    reservations: json("reservations"),
+  };
 }
 
 /**
@@ -359,6 +386,7 @@ export async function discoverLocalLeadsViaDaemon(
       fast_mode: Boolean(options.fastMode && lat && lon),
       depth,
       email: Boolean(options.extractEmails),
+      extra_reviews: Boolean(options.extraReviews),
       lat,
       lon,
       radius: options.radius || 10000,
@@ -461,8 +489,8 @@ export async function discoverLocalLeadsViaDaemon(
   const seenIds = new Set<string>();
 
   for (const row of rows) {
-    const lead = parseDaemonRowToLead(row, headerIndex);
-    if (!lead.title || lead.title.trim().length === 0) continue;
+    const lead = entryToLead(daemonRowToEntry(row, headerIndex));
+    if (!lead.title?.trim()) continue;
 
     const dedupKey = lead.cid || `${lead.title}_${lead.address || ""}`.toLowerCase();
     if (seenIds.has(dedupKey)) continue;
@@ -653,61 +681,7 @@ export async function discoverLocalLeadsViaCli(
         if (seenIds.has(dedupKey)) return;
         seenIds.add(dedupKey);
 
-        let whatsappLink: string | undefined = undefined;
-        let whatsappSource: GoogleMapsLead["whatsapp_source"];
-        if (Array.isArray(parsed.link_sources)) {
-          for (const ls of parsed.link_sources) {
-            if (ls?.link && /whatsapp\.com|wa\.me\//.test(ls.link)) {
-              whatsappLink = ls.link;
-              whatsappSource = "google";
-              break;
-            }
-          }
-        }
-
-        const phoneInfo = parsed.phone
-          ? describeWhatsApp(parsed.phone, parsed.address, parsed.complete_address?.country)
-          : undefined;
-        if (!whatsappLink && phoneInfo?.link) {
-          whatsappLink = phoneInfo.link;
-          whatsappSource = "phone";
-        }
-
-        const lead: GoogleMapsLead = {
-          input_id: parsed.input_id,
-          link: parsed.link,
-          cid: parsed.cid,
-          place_id: parsed.place_id || undefined,
-          title: parsed.title,
-          category: parsed.category,
-          categories: parsed.categories,
-          address: parsed.address,
-          complete_address: parsed.complete_address,
-          open_hours: parsed.open_hours,
-          web_site: parsed.web_site || undefined,
-          phone: parsed.phone || undefined,
-          plus_code: parsed.plus_code,
-          review_count: parsed.review_count,
-          review_rating: parsed.review_rating,
-          reviews_per_rating: parsed.reviews_per_rating,
-          latitude: parsed.latitude,
-          longitude: parsed.longitude,
-          timezone: parsed.timezone,
-          status: parsed.status,
-          owner: parsed.owner,
-          featured_image: parsed.featured_image,
-          whatsapp_link: whatsappLink,
-          whatsapp_source: whatsappSource,
-          phone_e164: phoneInfo?.valid ? phoneInfo.e164 : undefined,
-          phone_type: phoneInfo?.type,
-          emails: parsed.emails || undefined,
-          user_reviews: parsed.user_reviews?.length ? parsed.user_reviews : undefined,
-          user_reviews_extended: parsed.user_reviews_extended?.length ? parsed.user_reviews_extended : undefined,
-          order_online: parsed.order_online?.length ? parsed.order_online : undefined,
-          reservations: parsed.reservations?.length ? parsed.reservations : undefined,
-        };
-
-        leads.push(lead);
+        leads.push(entryToLead(parsed));
         if (leads.length >= limit) {
           finish(0);
           return;

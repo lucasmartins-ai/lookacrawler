@@ -349,9 +349,10 @@ describe("delta review fixes", () => {
     const r = await extractContacts({ url: `${base}/xorigin`, headers: { Authorization: "Bearer secret" } });
     // Root values are named by the page they came from...
     expect(r.evidence.find((e) => e.value === "home@trust.example")?.source_url).toBe(`${other}/`);
-    // ...but /contato resolves against the requested origin, so only the redirect itself reaches the other host.
-    expect(otherAuth.map(([path]) => path)).toEqual(["/"]);
-    expect(hits["/contato"]).toBe(1);
+    // ...and its contact page is read there too, never with the caller's credentials.
+    expect(r.evidence.find((e) => e.value === "agenda@trust.example")?.source_url).toBe(`${other}/contato`);
+    expect(otherAuth).toEqual([["/", null], ["/contato", null]]);
+    expect(hits["/contato"]).toBeUndefined();
   });
 
   test("a robots veto naming a 'cloudflare' URL is not escalated to the browser", async () => {

@@ -20,7 +20,7 @@
     "test": "bun test --timeout 20000"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@mozilla/readability": "^0.6.0",
     "jsdom": "^30.0.1",
     "libphonenumber-js": "^1.13.15",

@@ -4,6 +4,7 @@ import {
   RateLimiter,
   ProxyManager,
   retryWithBackoff,
+  parseRetryAfter,
 } from "./resilience.js";
 
 describe("Resilience Module (resilience.ts)", () => {
@@ -59,6 +60,44 @@ describe("Resilience Module (resilience.ts)", () => {
       `;
       const result = detectAntiBot(200, legitArticle);
       expect(result.isBlocked).toBe(false);
+    });
+  });
+
+  describe("detectAntiBot captcha widgets on real pages", () => {
+    const text = "Rua das Flores, 120, Setor Bueno. Atendimento de segunda a sexta. ".repeat(8);
+    const widgets = [
+      `<div class="g-recaptcha" data-sitekey="x"></div>`,
+      `<div class="h-captcha" data-sitekey="x"></div>`,
+      `<div class="cf-turnstile" data-sitekey="x"></div>`,
+      `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
+      // What Turnstile adds to the page once it has rendered (deep mode sees this).
+      `<input type="hidden" name="cf-turnstile-response" id="cf-chl-widget-ab12c_response">`,
+    ];
+
+    test("a page with real content and a captcha on its form is not a block", () => {
+      for (const widget of widgets) {
+        const html = `<html><head><title>Contato</title></head><body><h1>Contato</h1><p>${text}</p><form>${widget}</form></body></html>`;
+        expect(detectAntiBot(200, html)).toEqual({ isBlocked: false });
+      }
+    });
+
+    test("the widget alone is still a block, however much script and markup surrounds it", () => {
+      const noise = `<script>${"var a = 1; ".repeat(400)}</script><style>${".a{color:red} ".repeat(200)}</style><!-- ${text} --><noscript>${text}</noscript>`;
+      for (const widget of widgets) {
+        expect(detectAntiBot(200, `<html><head><title>${text}</title></head><body>${noise}<p>One moment</p>${widget}</body></html>`).isBlocked).toBe(true);
+      }
+    });
+
+    test("a real Cloudflare interstitial is a block even with long copy", () => {
+      const html = `<html><body><p>${text}</p><div id="cf-chl-bypass"></div><form id="challenge-form"></form></body></html>`;
+      expect(detectAntiBot(200, html).isBlocked).toBe(true);
+    });
+
+    test("counting visible text is linear on hostile markup", () => {
+      const started = performance.now();
+      detectAntiBot(200, `<div class="g-recaptcha"></div>` + "<script ".repeat(200_000));
+      detectAntiBot(200, `<div class="g-recaptcha"></div>` + "<!--".repeat(200_000));
+      expect(performance.now() - started).toBeLessThan(500);
     });
   });
 
@@ -123,6 +162,52 @@ describe("Resilience Module (resilience.ts)", () => {
         }, { maxRetries: 3, initialDelayMs: 1 });
         expect(calls).toBe(2);
       }
+    });
+
+    test("a dead domain is not retried", async () => {
+      let calls = 0;
+      await expect(
+        retryWithBackoff(async () => {
+          calls++;
+          throw new Error("getaddrinfo ENOTFOUND gone.example");
+        }, { maxRetries: 3, initialDelayMs: 1 })
+      ).rejects.toThrow("ENOTFOUND");
+      expect(calls).toBe(1);
+      // A resolver hiccup is not a dead domain.
+      calls = 0;
+      await retryWithBackoff(async () => {
+        if (++calls === 1) throw new Error("getaddrinfo EAI_AGAIN busy.example");
+      }, { maxRetries: 3, initialDelayMs: 1 });
+      expect(calls).toBe(2);
+    });
+
+    test("waits as long as Retry-After asks, and gives up when it asks for too long", async () => {
+      const limited = (retryAfterMs: number) => Object.assign(new Error("HTTP 429: Too Many Requests"), { retryAfterMs });
+      let calls = 0;
+      const started = performance.now();
+      await retryWithBackoff(async () => {
+        if (++calls === 1) throw limited(300);
+      }, { maxRetries: 3, initialDelayMs: 1 });
+      expect(calls).toBe(2);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(290);
+
+      calls = 0;
+      await expect(
+        retryWithBackoff(async () => {
+          calls++;
+          throw limited(60_000);
+        }, { maxRetries: 3, initialDelayMs: 1 })
+      ).rejects.toThrow("429");
+      expect(calls).toBe(1);
+    });
+
+    test("parseRetryAfter reads seconds and HTTP dates", () => {
+      const now = Date.parse("Mon, 21 Dec 2026 12:00:00 GMT");
+      expect(parseRetryAfter("30", now)).toBe(30_000);
+      expect(parseRetryAfter("Mon, 21 Dec 2026 12:00:05 GMT", now)).toBe(5_000);
+      expect(parseRetryAfter("Mon, 21 Dec 2026 11:00:00 GMT", now)).toBe(0);
+      expect(parseRetryAfter("soon", now)).toBeUndefined();
+      expect(parseRetryAfter(null, now)).toBeUndefined();
     });
 
     test("should succeed on first attempt if no error", async () => {
