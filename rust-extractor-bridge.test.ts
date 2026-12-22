@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCacheKey } from "./cache.js";
 import { processHtmlToMarkdown } from "./extractor.js";
 import {
   extractHtmlWithRust,
@@ -29,6 +33,46 @@ describe("Rust Fast-Extraction Engine Bridge (rust-extractor-bridge.ts)", () => 
       const md = processHtmlToMarkdown(html, { url: "https://example.com/" });
       expect(md).toContain("Kill Switch");
       expect(md).toContain("Fallback paragraph content.");
+    } finally {
+      if (prev === undefined) delete process.env.LOOKACRAWLER_DISABLE_RUST;
+      else process.env.LOOKACRAWLER_DISABLE_RUST = prev;
+    }
+  });
+
+  test("a debug build is never picked: it is slower than the TypeScript extractor", () => {
+    expect(resolveRustExtractorLibraryPath() ?? "").not.toContain(join("target", "debug"));
+  });
+
+  test("a library that does not load is reported and the TypeScript extractor takes over", async () => {
+    const broken = join(mkdtempSync(join(tmpdir(), "lc-rust-")), "broken.lib");
+    writeFileSync(broken, "not a library");
+    const script = `
+      const { processHtmlToMarkdown } = await import("./extractor.js");
+      const html = "<html><body><main><h1>Still here</h1></main></body></html>";
+      console.log(processHtmlToMarkdown(html, { url: "https://example.com/" }));
+      processHtmlToMarkdown(html, { url: "https://example.com/" });`;
+    const { LOOKACRAWLER_DISABLE_RUST: _, ...env } = process.env;
+    const child = Bun.spawn(["bun", "-e", script], {
+      cwd: import.meta.dir,
+      env: { ...env, LOOKACRAWLER_RUST_LIB: broken },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(out).toContain("Still here");
+    expect(err.match(/did not load/g)).toHaveLength(1);
+    expect(err).toContain(broken);
+  });
+
+  test("the cache keeps pages of the two extractors apart", () => {
+    const prev = process.env.LOOKACRAWLER_DISABLE_RUST;
+    const page = { url: "https://example.com/" };
+    try {
+      delete process.env.LOOKACRAWLER_DISABLE_RUST;
+      const native = buildCacheKey(page);
+      const hasRust = isRustExtractorAvailable();
+      process.env.LOOKACRAWLER_DISABLE_RUST = "1";
+      expect(buildCacheKey(page) !== native).toBe(hasRust);
     } finally {
       if (prev === undefined) delete process.env.LOOKACRAWLER_DISABLE_RUST;
       else process.env.LOOKACRAWLER_DISABLE_RUST = prev;

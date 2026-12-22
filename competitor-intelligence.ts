@@ -70,6 +70,8 @@ export interface CompetitiveAnalysis {
   location: string;
   locale: Locale;
   competitors: CompetitorProfile[];
+  /** Why the competitor search failed; absent when it ran (even with no results). */
+  competitorsError?: string;
   marketGaps: {
     keywordOpportunities: string[];
     serviceOpportunities: string[];
@@ -236,15 +238,18 @@ export async function auditCompanyWebsite(
   return auditHtml(html, websiteUrl, options.companyName);
 }
 
-/** Maps listings for `niche location`, minus the client's own domain. */
+type DiscoverLeads = (query: string, opts: { limit: number }) => Promise<{ data: GoogleMapsLead[]; success: boolean; error?: string }>;
+
+/** Maps listings for `niche location`, minus the client's own domain. Throws when the search fails. */
 export async function discoverCompetitors(
   niche: string,
   location: string,
   clientDomain?: string,
-  options: { limit?: number } = {}
+  options: { limit?: number; discover?: DiscoverLeads } = {}
 ): Promise<GoogleMapsLead[]> {
   const limit = options.limit ?? 5;
-  const res = await discoverLocalLeads(`${niche} ${location}`.trim(), { limit: limit + 2 });
+  const res = await (options.discover ?? discoverLocalLeads)(`${niche} ${location}`.trim(), { limit: limit + 2 });
+  if (!res.success) throw new Error(res.error || "Google Maps search failed");
   return res.data.filter((l) => !clientDomain || !l.web_site || extractDomain(l.web_site, l.title) !== clientDomain).slice(0, limit);
 }
 
@@ -348,12 +353,19 @@ export async function analyzeCompetitors(
   audit: SiteAudit,
   niche: string,
   location: string,
-  options: { maxCompetitors?: number; locale?: Locale; competitors?: GoogleMapsLead[] } = {}
+  options: { maxCompetitors?: number; locale?: Locale; competitors?: GoogleMapsLead[]; discover?: DiscoverLeads } = {}
 ): Promise<CompetitiveAnalysis> {
   const start = Date.now();
   const locale = options.locale ?? "pt";
   const t = STR[locale];
-  const leads = options.competitors ?? (await discoverCompetitors(niche, location, audit.domain, { limit: options.maxCompetitors ?? 3 }));
+  // The site audit is already paid for: a failed Maps search is reported beside it, not thrown over it.
+  let competitorsError: string | undefined;
+  const leads =
+    options.competitors ??
+    (await discoverCompetitors(niche, location, audit.domain, { limit: options.maxCompetitors ?? 3, discover: options.discover }).catch((err) => {
+      competitorsError = err instanceof Error ? err.message : String(err);
+      return [] as GoogleMapsLead[];
+    }));
 
   const competitors: CompetitorProfile[] = new Array(leads.length);
   let next = 0;
@@ -382,6 +394,7 @@ export async function analyzeCompetitors(
     location,
     locale,
     competitors,
+    ...(competitorsError ? { competitorsError } : {}),
     marketGaps: {
       keywordOpportunities: t.kwOpp(niche, location),
       serviceOpportunities: audit.services.length ? audit.services.slice(0, 4) : [t.serviceFallback(niche)],

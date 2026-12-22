@@ -75,9 +75,10 @@ The system's core design pillar is **Token Economy**: minimizing prompt overhead
 |---|---|---|
 | Runtime | **Bun** (`v1.3+`) | High-performance JavaScript/TypeScript runtime |
 | Protocol | `@modelcontextprotocol/sdk` | MCP standard protocol server for tool exposure |
-| HTML Parsing | `cheerio` / `jsdom` | Fast DOM traversal, manipulation, and tag/attribute pruning |
+| HTML Parsing | `parse5` + `linkedom` | Fast DOM traversal, manipulation, and tag/attribute pruning (`jsdom` only runs the CSS selectors of `structured`) |
 | Main Content | `@mozilla/readability` | Heuristic extraction of primary article/page content |
 | Markdown | `turndown` | HTML-to-Markdown converter |
+| Native extractor | `rust-extractor/` through `bun:ffi` | Optional: does the parsing, main-content and Markdown steps in one pass; pages it cannot handle go to the TypeScript pipeline |
 | Headless Browser | `playwright` | JS-rendered page crawling ("deep" mode) with reusable browser pool and resource blocking |
 | Resilience | `resilience.ts` | Per-domain rate limiting, exponential backoff retries, anti-bot detection, and proxy rotation |
 

@@ -4,8 +4,10 @@ import { formatJinaReader } from "./jina-format.js";
 import { readFile, writeFile } from "fs/promises";
 import { failureEnvelope } from "./errors.js";
 import { EXCEL_PT_BR, toSafeCsv } from "./csv-safe.js";
+import { findOptionError, getNumber, getOption, getPositionalArgs } from "./cli-options.js";
+import pkg from "./package.json" with { type: "json" };
 
-const VERSION = "1.1.2";
+const VERSION = pkg.version;
 
 function showHelp() {
   console.log(`
@@ -61,7 +63,7 @@ Commands:
 
 Options for 'extract':
   --mode <fast|deep>          Extraction mode: fast (fetch) or deep (Playwright browser). Default: fast
-  --selector <css>            CSS selector to target specific DOM element.
+  --selector <css>            CSS selector to target specific DOM element (alias: --css-selector).
   --link-format <fmt>         Link format: inline, references, or strip (default: inline)
   --image-mode <mode>         Image mode: markdown, alt_only, or ignore (default: markdown)
   --output, -o <file>         Write output directly to a file instead of stdout.
@@ -86,6 +88,11 @@ Options for 'maps':
   --location <text>           Location passed to the Maps engine.
   --limit <n>                 Maximum leads (default: 20).
   --lang <code>               Language for categories and labels (default: pt).
+
+Options for 'enrich':
+  --title <company>           Company name (default: the URL).
+  --mode <fast|deep>          Crawl mode (default: fast).
+  --output, -o <file>         Write JSON output to a file.
 
 Options for 'enrich-batch':
   --concurrency <n>           Parallel enrichments (default: 3).
@@ -208,12 +215,16 @@ Options for 'batch':
 Options for 'structured':
   --schema '<json>'           Key-value map of property names to CSS selectors.
   --no-metadata               Exclude OpenGraph / publication metadata.
+  --include-markdown          Also return the page content as Markdown.
   --mode <fast|deep>          Extraction mode (default: fast).
   --output, -o <file>         Write JSON output to a file.
 
 Options for 'serve':
   --transport <stdio|sse>     MCP server transport (default: stdio).
   --port <number>             Port for SSE server (default: 3000).
+  --host <address>            Address the SSE server listens on (default: 127.0.0.1).
+
+An unknown option or an invalid value is an error (exit code 1); only 'serve' ignores unknown options.
 
 Examples:
   lookacrawler extract https://news.ycombinator.com --mode fast
@@ -253,6 +264,17 @@ async function runCli() {
     return "serve";
   }
 
+  const optionError = findOptionError(args);
+  if (optionError) {
+    // These commands promise a JSON answer on stdout for failures too.
+    if (["geo", "seo", "tiktok", "watch"].includes(command)) {
+      console.log(JSON.stringify({ ok: false, status: command === "seo" ? "invalid_input" : "error", reason: optionError }));
+    } else {
+      console.error(`Error: ${optionError}`);
+    }
+    process.exit(1);
+  }
+
   if (command === "init") {
     await (await import("./init.js")).runInitCli(args);
     return;
@@ -261,7 +283,7 @@ async function runCli() {
   // ponytail: one env var gates both escalation sites (extractFast, enrich's home fetch).
   process.env.LOOKACRAWLER_AUTO_STEALTH ??= "1";
 
-  const positionalUrls = getPositionalArgs(args, command);
+  const positionalUrls = getPositionalArgs(args);
 
   if (command === "extract") {
     if (positionalUrls.length === 0) {
@@ -277,7 +299,7 @@ async function runCli() {
     const imageMode = (getOption(args, "--image-mode") as "markdown" | "alt_only" | "ignore") || "markdown";
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
     const proxy = getOption(args, "--proxy");
-    const maxRetries = getOption(args, "--max-retries") ? parseInt(getOption(args, "--max-retries")!, 10) : 3;
+    const maxRetries = getNumber(args, "--max-retries") ?? 3;
     const isJson = args.includes("--json");
     const jinaFormat = args.includes("--jina-format");
     const noCache = args.includes("--no-cache");
@@ -345,7 +367,7 @@ async function runCli() {
       } else {
         // Many sites in one process: no per-site startup, bounded parallelism.
         // A failing site yields { url, error } instead of aborting the batch.
-        const concurrency = Math.max(1, Math.min(8, parseInt(getOption(args, "--concurrency") || "4", 10) || 4));
+        const concurrency = Math.min(8, getNumber(args, "--concurrency") ?? 4);
         const out: unknown[] = new Array(positionalUrls.length);
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(concurrency, positionalUrls.length) }, async () => {
@@ -376,14 +398,8 @@ async function runCli() {
 
   if (command === "social") {
     const social = await import("./social.js");
-    const valueFlags = new Set(["--limit", "--reply-to", "--output", "-o"]);
-    const pos: string[] = [];
-    for (let i = 1; i < args.length; i++) {
-      if (valueFlags.has(args[i])) { i++; continue; }
-      if (!args[i].startsWith("-")) pos.push(args[i]);
-    }
-    const [sub, a1 = "", a2 = ""] = pos;
-    const limit = Number(getOption(args, "--limit")) || undefined;
+    const [sub, a1 = "", a2 = ""] = positionalUrls;
+    const limit = getNumber(args, "--limit");
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
     const run: Record<string, () => Promise<unknown>> = {
       doctor: () => social.socialDoctor(),
@@ -418,7 +434,7 @@ async function runCli() {
       process.exit(1);
     }
     const query = positionalUrls.join(" ");
-    const limit = getOption(args, "--limit") ? parseInt(getOption(args, "--limit")!, 10) : 5;
+    const limit = getNumber(args, "--limit") ?? 5;
     const isExcel = args.includes("--excel");
     const isCsv = isExcel || args.includes("--csv");
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
@@ -454,7 +470,7 @@ async function runCli() {
     const { discoverLocalLeads } = await import("./maps-bridge.js");
     const query = positionalUrls[0];
     const location = positionalUrls[1] || getOption(args, "--location");
-    const limit = parseInt(getOption(args, "--limit") || "20", 10);
+    const limit = getNumber(args, "--limit") ?? 20;
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
 
     if (!query) {
@@ -466,7 +482,6 @@ async function runCli() {
       const res = await discoverLocalLeads(query, {
         location,
         limit,
-        fastMode: args.includes("--fast-mode"),
         extractEmails: args.includes("--email"),
         extraReviews: args.includes("--reviews"),
         lang: getOption(args, "--lang"),
@@ -529,7 +544,7 @@ async function runCli() {
     }
     const inputFile = positionalUrls[0];
     const mode = getOption(args, "--mode") === "deep" ? "deep" : "fast";
-    const concurrency = Math.max(1, parseInt(getOption(args, "--concurrency") || "3", 10));
+    const concurrency = getNumber(args, "--concurrency") ?? 3;
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
 
     let leads: Array<{ title: string; website: string }>;
@@ -578,7 +593,7 @@ async function runCli() {
       process.exit(1);
     }
     const url = positionalUrls[0];
-    const maxUrls = getOption(args, "--max-urls") ? parseInt(getOption(args, "--max-urls")!, 10) : 1000;
+    const maxUrls = getNumber(args, "--max-urls") ?? 1000;
     const includePattern = getOption(args, "--include");
     const excludePattern = getOption(args, "--exclude");
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
@@ -613,13 +628,13 @@ async function runCli() {
       process.exit(1);
     }
     const url = positionalUrls[0];
-    const maxDepth = getOption(args, "--max-depth") ? parseInt(getOption(args, "--max-depth")!, 10) : 2;
-    const maxPages = getOption(args, "--max-pages") ? parseInt(getOption(args, "--max-pages")!, 10) : 10;
+    const maxDepth = getNumber(args, "--max-depth") ?? 2;
+    const maxPages = getNumber(args, "--max-pages") ?? 10;
     const modeArg = getOption(args, "--mode") || "fast";
     const mode = modeArg === "deep" ? "deep" : "fast";
     const linkFormat = (getOption(args, "--link-format") as "inline" | "references" | "strip") || "inline";
     const imageMode = (getOption(args, "--image-mode") as "markdown" | "alt_only" | "ignore") || "markdown";
-    const concurrency = getOption(args, "--concurrency") ? parseInt(getOption(args, "--concurrency")!, 10) : 3;
+    const concurrency = getNumber(args, "--concurrency") ?? 3;
     const includePattern = getOption(args, "--include");
     const excludePattern = getOption(args, "--exclude");
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
@@ -661,7 +676,7 @@ async function runCli() {
 
     const modeArg = getOption(args, "--mode") || "fast";
     const mode = modeArg === "deep" ? "deep" : "fast";
-    const concurrency = getOption(args, "--concurrency") ? parseInt(getOption(args, "--concurrency")!, 10) : 3;
+    const concurrency = getNumber(args, "--concurrency") ?? 3;
     const selector = getOption(args, "--selector");
     const outputFile = getOption(args, "--output") || getOption(args, "-o");
 
@@ -703,9 +718,10 @@ async function runCli() {
       }
     }
     const includeMetadata = !args.includes("--no-metadata");
+    const includeMarkdown = args.includes("--include-markdown");
 
     try {
-      const result = await extractStructured({ url, mode, schema, includeMetadata });
+      const result = await extractStructured({ url, mode, schema, includeMetadata, includeMarkdown });
       const outputJson = JSON.stringify(result, null, 2);
       if (outputFile) {
         await writeFile(outputFile, outputJson, "utf8");
@@ -754,11 +770,6 @@ async function runCli() {
       postcode: getOption(args, "--postcode"),
       site: getOption(args, "--site"),
     };
-    const empty = ["--country", "--number", "--cnpj", "--postcode", "--site"].find((f) => args.includes(f) && !getOption(args, f));
-    if (empty) {
-      console.error(`Error: ${empty} needs a value.`);
-      process.exit(1);
-    }
     if (!name && !input.number && !input.cnpj && !input.site) {
       console.error("Error: 'leaders' needs a company name, --number, --cnpj or --site.");
       process.exit(1);
@@ -782,7 +793,7 @@ async function runCli() {
         ? await pub.lookupSocialProfile(input)
         : await pub.searchRedditIntent(input, {
             subreddit: getOption(args, "--subreddit"),
-            limit: Number(getOption(args, "--limit")) || undefined,
+            limit: getNumber(args, "--limit"),
           });
       await emitJson(args, result, "Social output");
     } catch (err: any) {
@@ -796,7 +807,7 @@ async function runCli() {
     const { watchSocial } = await import("./watch.js");
     const result = await watchSocial(positionalUrls[0] || "", {
       platform: getOption(args, "--platform"),
-      limit: Number(getOption(args, "--limit")) || undefined,
+      limit: getNumber(args, "--limit"),
     });
     await emitJson(args, result, "Watch output");
     if (!result.ok) process.exit(1);
@@ -808,11 +819,11 @@ async function runCli() {
     const [sub, target = ""] = positionalUrls;
     const result =
       sub === "profile"
-        ? await tt.tiktokProfile(target, { limit: Number(getOption(args, "--limit")) || undefined })
+        ? await tt.tiktokProfile(target, { limit: getNumber(args, "--limit") })
         : sub === "trends"
           ? await tt.tiktokTrends({
               region: getOption(args, "--region"),
-              period: getOption(args, "--period") ? Number(getOption(args, "--period")) : undefined,
+              period: getNumber(args, "--period"),
               kind: getOption(args, "--kind") as any,
             })
           : { ok: false as const, status: "error" as const, reason: "usage: lookacrawler tiktok profile @handle [--limit N] | tiktok trends [--region BR] [--period 7|30] [--kind hashtag|video]" };
@@ -830,8 +841,8 @@ async function runCli() {
         files: rest,
         config: getOption(args, "--config") || "",
         format,
-        limit: Number(getOption(args, "--limit")) || undefined,
-        maxAgeDays: getOption(args, "--max-age") !== undefined ? Number(getOption(args, "--max-age")) : undefined,
+        limit: getNumber(args, "--limit"),
+        maxAgeDays: getNumber(args, "--max-age"),
         detail: args.includes("--detail"),
         fetch: !args.includes("--no-fetch"),
       });
@@ -858,7 +869,6 @@ async function runCli() {
   if (command === "seo") {
     const [sub, target] = positionalUrls;
     const format = getOption(args, "--format") === "json" ? "json" : "md";
-    const num = (flag: string) => (getOption(args, flag) !== undefined ? Number(getOption(args, flag)) : undefined);
     // JSON goes out minified: the envelope is for programs, the Markdown is for reading.
     const emitEnvelope = (value: unknown) => emitText(args, `${JSON.stringify(value)}\n`, "SEO output");
     if (sub === "audit" && target) {
@@ -868,12 +878,12 @@ async function runCli() {
       const exclude = getOption(args, "--exclude");
       const result = await runSeoAudit({
         url: target,
-        maxPages: num("--max-pages"),
-        maxDepth: num("--max-depth"),
+        maxPages: getNumber(args, "--max-pages"),
+        maxDepth: getNumber(args, "--max-depth"),
         include: include ? [include] : undefined,
         exclude: exclude ? [exclude] : undefined,
         ignoreRobots: args.includes("--ignore-robots"),
-        limit: num("--limit"),
+        limit: getNumber(args, "--limit"),
       });
       if (!result.ok) {
         await emitEnvelope(result);
@@ -901,8 +911,8 @@ async function runCli() {
   if (command === "daemon") {
     const { getMapsDaemonStatus, startMapsDaemon, stopMapsDaemon } = await import("./maps-daemon.js");
     const sub = positionalUrls[0];
-    const port = parseInt(getOption(args, "--port") || "8088", 10);
-    if (!["start", "stop", "status"].includes(sub) || !(port > 0 && port < 65536)) {
+    const port = getNumber(args, "--port") ?? 8088;
+    if (!["start", "stop", "status"].includes(sub)) {
       console.error("Error: usage: lookacrawler daemon <start|stop|status> [--port <n>]");
       process.exit(1);
     }
@@ -957,7 +967,7 @@ async function runCli() {
         companyName: getOption(args, "--name"),
         niche,
         location: loc,
-        maxCompetitors: Number(getOption(args, "--limit")) || 3,
+        maxCompetitors: getNumber(args, "--limit") ?? 3,
         locale,
       });
       await emitJson(args, result, "Intel");
@@ -980,7 +990,7 @@ async function runCli() {
       const result = await runGtmPipeline({
         niche,
         location: getOption(args, "--loc"),
-        limit: Number(getOption(args, "--limit")) || 5,
+        limit: getNumber(args, "--limit") ?? 5,
         offer: getOption(args, "--offer"),
         locale: localeArg === "pt" || localeArg === "en" ? localeArg : "auto",
         mode: getOption(args, "--mode") === "deep" ? "deep" : "fast",
@@ -1001,73 +1011,6 @@ async function runCli() {
 
   console.error(`Unknown command: ${command}. Use --help for usage details.`);
   process.exit(1);
-}
-
-function getPositionalArgs(args: string[], command: string): string[] {
-  const flagsWithValue = new Set([
-    "--mode",
-    "--selector",
-    "--css-selector",
-    "--link-format",
-    "--image-mode",
-    "--output",
-    "-o",
-    "--proxy",
-    "--max-retries",
-    "--max-urls",
-    "--max-depth",
-    "--max-pages",
-    "--include",
-    "--exclude",
-    "--concurrency",
-    "--schema",
-    "--transport",
-    "--port",
-    "--host",
-    "--location",
-    "--lang",
-    "--limit",
-    "--title",
-    "--file",
-    "--vertical",
-    "--region",
-    "--site",
-    "--country",
-    "--number",
-    "--cnpj",
-    "--postcode",
-    "--niche",
-    "--loc",
-    "--out",
-    "--offer",
-    "--locale",
-    "--name",
-    "--subreddit",
-    "--period",
-    "--kind",
-    "--platform",
-    "--config",
-    "--format",
-    "--max-age",
-    "--strategy",
-  ]);
-
-  const positional: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === command && positional.length === 0 && i === 0) {
-      continue;
-    }
-    if (flagsWithValue.has(arg)) {
-      i++; // skip next argument (it's the flag value)
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      continue;
-    }
-    positional.push(arg);
-  }
-  return positional;
 }
 
 /** Text for antislop/intent when it was not given as an argument: --file, else piped stdin. */
@@ -1097,18 +1040,6 @@ async function emitText(args: string[], text: string, label: string): Promise<vo
   } else {
     process.stdout.write(text);
   }
-}
-
-function getOption(args: string[], flag: string): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === flag && args[i + 1] && !args[i + 1].startsWith("-")) {
-      return args[i + 1];
-    }
-    if (args[i].startsWith(`${flag}=`)) {
-      return args[i].slice(flag.length + 1);
-    }
-  }
-  return undefined;
 }
 
 async function main() {

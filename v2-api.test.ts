@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { handleV2, resetCrawlJobs, type ScrapeRequest, type V2Deps } from "./v2-api.js";
 
 const scrapeCalls: ScrapeRequest[] = [];
@@ -217,6 +217,36 @@ describe("index.ts wiring", () => {
       const authed = await fetch(url, { method: "POST", headers: { authorization: "Bearer t0ken" }, body: "{nope" });
       expect(authed.status).toBe(400);
       expect((await authed.json()).success).toBe(false);
+    } finally {
+      proc.kill();
+    }
+  });
+
+  it("answers 400 to a request line that is not a URL, and keeps serving", async () => {
+    const port = 40_000 + Math.floor(Math.random() * 20_000);
+    const proc = Bun.spawn(["bun", "index.ts", "--transport", "sse", "--port", String(port), "--host", "127.0.0.1"], {
+      cwd: import.meta.dir,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    // fetch() normalizes the path; only a raw socket sends "//" as is.
+    const rawStatusLine = (path: string) =>
+      new Promise<string>((resolve, reject) => {
+        const socket = connect(port, "127.0.0.1", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`));
+        let data = "";
+        socket.setTimeout(5_000, () => socket.destroy(new Error("no answer")));
+        socket.on("data", (chunk) => (data += chunk));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(data.split("\r\n")[0]));
+      });
+    try {
+      const health = () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.status).catch(() => 0);
+      let up = 0;
+      for (let i = 0; i < 70 && !up; i++) if (!(up = await health())) await Bun.sleep(200);
+      expect(up).toBe(200);
+      expect(await rawStatusLine("//")).toContain(" 400 ");
+      expect(await health()).toBe(200);
+      expect(proc.exitCode).toBeNull();
     } finally {
       proc.kill();
     }

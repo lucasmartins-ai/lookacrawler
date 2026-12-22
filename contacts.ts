@@ -72,6 +72,8 @@ export interface ExtractContactsOptions {
   proxy?: string;
   /** Already-fetched HTML of `url`; skips the root fetch when provided. */
   html?: string;
+  /** Where `html` was served from after redirects. Defaults to `url`. */
+  htmlUrl?: string;
   /** When `html` was fetched (ISO). Without it, evidence from `html` is stamped with the call time. */
   observedAt?: string;
   /** Region used to read numbers without a country code. Defaults to "BR". */
@@ -111,19 +113,20 @@ export async function extractContacts(options: ExtractContactsOptions): Promise<
     cookies,
     proxy,
     html,
+    htmlUrl = url,
     observedAt,
     defaultRegion = "BR",
     maxSubpages = 3,
   } = options;
   await validateTargetUrl(url);
 
-  const parsedRoot = new URL(url);
+  const requestedOrigin = new URL(url).origin;
   const merged = new ContactMerger(url);
 
   // 1. Fetch & scan root HTML
   try {
     let rootHtml = html;
-    let rootPage = parsedRoot.toString();
+    let rootPage = new URL(htmlUrl).toString();
     let rootObservedAt = observedAt ?? new Date().toISOString();
     if (rootHtml === undefined) {
       const doc = await fetchDocument(url, { timeoutMs, headers, cookies, proxy });
@@ -131,8 +134,9 @@ export async function extractContacts(options: ExtractContactsOptions): Promise<
       rootPage = doc.url ?? rootPage; // evidence names the page after redirects
       rootObservedAt = new Date().toISOString();
     }
-    // Links resolve against the requested URL as before: resolving them on a
-    // cross-origin redirect target would replay the caller's headers/cookies there.
+    // The site is wherever the redirects ended: example.com often answers from
+    // www.example.com, whose own links are not on the requested host.
+    const parsedRoot = new URL(rootPage);
     const root = parseContactsFromHtml(rootHtml, parsedRoot, { defaultRegion });
     merged.add(root, rootPage, rootObservedAt);
 
@@ -143,7 +147,14 @@ export async function extractContacts(options: ExtractContactsOptions): Promise<
         subpagesToVisit.map(async (subUrl) => {
           try {
             await validateTargetUrl(subUrl);
-            const doc = await fetchDocument(subUrl, { timeoutMs: 8000, headers, cookies, proxy });
+            // The caller's headers and cookies belong to the origin they asked for, not to a redirect target.
+            const trusted = new URL(subUrl).origin === requestedOrigin;
+            const doc = await fetchDocument(subUrl, {
+              timeoutMs: 8000,
+              headers: trusted ? headers : undefined,
+              cookies: trusted ? cookies : undefined,
+              proxy,
+            });
             const pageUrl = doc.url ?? subUrl;
             const observedAt = new Date().toISOString();
             return { subUrl, pageUrl, observedAt, found: parseContactsFromHtml(doc.text, parsedRoot, { pageUrl: subUrl, defaultRegion }) };

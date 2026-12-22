@@ -209,3 +209,82 @@ describe("Maps CLI completion", () => {
     expect(res.success).toBe(true);
   });
 });
+
+describe("Maps daemon rows", () => {
+  // The daemon answers with its CSV export: strings only, lists joined by ", ",
+  // and a ' before cells a spreadsheet could run ("+55...", "-16.6").
+  const entry = {
+    input_id: "q1",
+    link: "https://maps.google.com/?cid=1",
+    cid: "1",
+    place_id: "ChIJ_test_A",
+    title: "Loja A",
+    category: "Pet shop",
+    categories: ["Pet shop", "Veterinário"],
+    address: "Av. T-63, Goiânia - GO",
+    complete_address: { city: "Goiânia", country: "BR" },
+    open_hours: { segunda: ["08:00-18:00"] },
+    phone: "+55 62 99999-0001",
+    review_count: 12,
+    review_rating: 4.5,
+    reviews_per_rating: { "5": 12 },
+    latitude: -16.6,
+    longitude: -49.2,
+    timezone: "America/Sao_Paulo",
+    owner: { id: "9", name: "Loja A", link: "https://maps.google.com/contrib/9" },
+    thumbnail: "https://lh3.example/a.jpg",
+    emails: ["contato@loja.example", "vendas@loja.example"],
+    user_reviews: [{ Name: "Ana", Rating: 5, Description: "Ótimo, voltarei" }],
+    user_reviews_extended: [{ Name: "Bia", Rating: 0, Description: "Bom" }],
+    order_online: [{ link: "https://booksy.com/x", source: "booksy.com" }],
+    reservations: [{ link: "https://agenda.example/x", source: "agenda.example" }],
+  };
+  const cell = (key: string, value: unknown): string => {
+    const text = Array.isArray(value) && typeof value[0] === "string" ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return /^[=+\-@]/.test(text) ? `'${text}` : text;
+  };
+
+  test("a lead has the same fields from the daemon and from the binary; extra reviews are requested", async () => {
+    const columns = { ...entry, website: "", instagram: "https://instagram.com/loja.a" };
+    let job: any;
+    const daemon = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/healthz") return Response.json({ status: "ok" });
+        if (pathname === "/api/v1/jobs") {
+          job = await req.json();
+          return Response.json({ id: "j1" }, { status: 201 });
+        }
+        if (pathname === "/api/v1/jobs/j1") return Response.json({ status: "succeeded" });
+        return Response.json({
+          header: Object.keys(columns),
+          rows: [Object.entries(columns).map(([k, v]) => cell(k, v)), ["", "", "2", "", "@Loja B"].map((v) => (v[0] === "@" ? `'${v}` : v))],
+        });
+      },
+    });
+    const dir = require("node:fs").mkdtempSync(`${require("node:os").tmpdir()}/maps-fake-`);
+    const line = JSON.stringify({ ...entry, web_site: "https://instagram.com/loja.a" });
+    require("node:fs").writeFileSync(`${dir}/one`, `#!/bin/sh\ncat <<'EOF'\n${line}\nEOF\n`, { mode: 0o755 });
+    try {
+      const viaDaemon = await discoverLocalLeads("lojas", { daemonUrl: `http://127.0.0.1:${daemon.port}`, extraReviews: true });
+      const viaBinary = await discoverLocalLeads("lojas", { customBinaryPath: `${dir}/one`, preferDaemon: false, idleMs: 300 });
+      expect(viaDaemon.source).toBe("daemon");
+      expect(viaDaemon.data[0]).toEqual(viaBinary.data[0]);
+      expect(viaDaemon.data[0]).toMatchObject({
+        place_id: "ChIJ_test_A",
+        categories: ["Pet shop", "Veterinário"],
+        whatsapp_source: "phone",
+        phone_type: "mobile",
+        latitude: -16.6,
+        featured_image: "https://lh3.example/a.jpg",
+        user_reviews: entry.user_reviews,
+        reservations: entry.reservations,
+      });
+      expect(viaDaemon.data[1].title).toBe("@Loja B");
+      expect(job.data.extra_reviews).toBe(true);
+    } finally {
+      daemon.stop(true);
+    }
+  });
+});

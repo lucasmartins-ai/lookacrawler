@@ -34,7 +34,8 @@ export interface GrowthPlan {
   niche: string;
   location: string;
   locale: Locale;
-  summary: { competitorsTracked: number; advantage: string; biggestGap: string };
+  /** `competitorsError`: the competitor search failed, so 0 tracked is not "no competitors". */
+  summary: { competitorsTracked: number; advantage: string; biggestGap: string; competitorsError?: string };
   seo: {
     keywords: Array<{ keyword: string; intent: "commercial" | "transactional"; priority: "high" | "medium" }>;
     metaTitle: string;
@@ -159,7 +160,10 @@ export function generateGrowthPlan(analysis: CompetitiveAnalysis): GrowthPlan {
     niche,
     location,
     locale,
-    summary: { competitorsTracked: competitors.length, advantage: marketGaps.positioningAdvantage, biggestGap: gap },
+    summary: {
+      competitorsTracked: competitors.length, advantage: marketGaps.positioningAdvantage, biggestGap: gap,
+      ...(analysis.competitorsError ? { competitorsError: analysis.competitorsError } : {}),
+    },
     seo: {
       keywords: t.keywords(niche, location, services[0]).map(([keyword, intent, priority]) => ({ keyword, intent, priority })),
       metaTitle: t.metaTitle(company, niche, location),

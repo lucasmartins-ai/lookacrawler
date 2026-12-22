@@ -1,6 +1,7 @@
 /**
  * Sitemap reader for `seo audit`: urlset, plain-text sitemaps, and a
- * sitemapindex followed one level. `map` keeps its own reader.
+ * sitemapindex followed one level. `map` shares the parser and keeps its own
+ * fetch loop: it stops at a URL budget and reports no per-file state.
  */
 import { fetchDocument, type FetchedDocument } from "../extractor.js";
 import { normalizeUrl } from "./page.js";
@@ -57,24 +58,35 @@ function decode(value: string): string {
     .trim();
 }
 
-/** Locs of a sitemap body. Unprefixed <loc> only, so image:loc and video:loc are not pages. */
-export function parseSitemap(body: string, contentType: string): { kind: "urlset" | "index" | "unknown"; locs: string[] } {
+type SitemapKind = "urlset" | "index" | "unknown";
+
+/** Locs of a sitemap body. */
+export function parseSitemap(body: string, contentType: string): { kind: SitemapKind; locs: string[] } {
+  const { kind, entries } = parseSitemapEntries(body, contentType);
+  return { kind, locs: entries.map((e) => e.loc) };
+}
+
+/** Entries of a sitemap body. Unprefixed <loc> only, so image:loc and video:loc are not pages. */
+export function parseSitemapEntries(body: string, contentType: string): { kind: SitemapKind; entries: Array<{ loc: string; lastmod?: string }> } {
   const head = body.slice(0, 2000);
   const kind = /<sitemapindex[\s>]/i.test(head) ? "index" : /<urlset[\s>]/i.test(head) ? "urlset" : null;
   if (kind) {
     // Two forward scans, not one lazy regex: thousands of unclosed <loc> tags would make that quadratic.
     const open = /<loc>/gi;
     const close = /<\/loc>/gi;
-    const locs: string[] = [];
+    const entries: Array<{ loc: string; lastmod?: string }> = [];
     while (open.exec(body)) {
       close.lastIndex = open.lastIndex;
       const end = close.exec(body);
       if (!end) break;
       const loc = decode(body.slice(open.lastIndex, end.index));
-      if (loc) locs.push(loc);
+      // <lastmod> follows <loc> inside the same entry; the window is bounded so the scan stays linear.
+      const rest = body.slice(close.lastIndex, close.lastIndex + 300).split(/<\/(?:url|sitemap)>/i, 1)[0];
+      const lastmod = /<lastmod>\s*([^<\s]+)/i.exec(rest)?.[1];
+      if (loc) entries.push(lastmod ? { loc, lastmod } : { loc });
       open.lastIndex = close.lastIndex;
     }
-    return { kind, locs };
+    return { kind, entries };
   }
   // sitemaps.org also allows a text file with one URL per line.
   if (contentType.toLowerCase().includes("text/plain")) {
@@ -82,9 +94,9 @@ export function parseSitemap(body: string, contentType: string): { kind: "urlset
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter((l) => /^https?:\/\//i.test(l));
-    if (locs.length > 0) return { kind: "urlset", locs };
+    if (locs.length > 0) return { kind: "urlset", entries: locs.map((loc) => ({ loc })) };
   }
-  return { kind: "unknown", locs: [] };
+  return { kind: "unknown", entries: [] };
 }
 
 /** Read sitemaps from these roots (robots.txt Sitemap: lines, or /sitemap.xml), one index level deep. */

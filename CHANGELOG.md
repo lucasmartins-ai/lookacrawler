@@ -23,9 +23,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   franchisor's site is not the franchisor). A name-only match or names
   read from the company site come back unconfirmed. Every source tried is listed in `attempts` with its error, so a
   throttled register reads as `unavailable`, never as `not_found`.
+- The Rust extractor ships in the release binaries and in the Docker image. A
+  library that is present but does not load is reported on stderr, and the
+  TypeScript extractor takes over.
+- `structured` / `extract_structured_data`: `--include-markdown` /
+  `include_markdown` also returns the page as Markdown.
+- `crawl` reports `finalUrl` when the site answered from another host; `map` names
+  that host in `host`.
+- `LOOKACRAWLER_NO_SANDBOX=1` for containers and VMs (see Changed).
+- CI also runs `cargo test`, `go vet`, `go test` and the test suite with each
+  extractor. Releases run the type check and the tests first, and each binary is
+  built and tried on the system it is for.
+
+### Changed
+
+- CLI: an unknown option, a missing value or an invalid one (`--limit abc`,
+  `--mode depe`) is an error with exit code 1. Before, a typo was ignored:
+  `enrich-batch --concurrency abc` wrote `[null, null]` and exited 0, and
+  `init --dryrun` wrote the files it was asked to preview. `maps --fast-mode` is
+  gone: the scraper refuses it without coordinates the CLI cannot pass.
+- `structured`: a key whose selector matches nothing is left out, and `markdown`
+  comes only when asked for.
+- `crawl`, `map` and `contacts` follow a redirect of the start page to another
+  host (`example.com` to `www.example.com`) and use the pages there. Headers and
+  cookies are not sent to the new host.
+- `crawl` also follows links in menus and footers, after those in the content.
+  Sign-out links are skipped.
+- `map` reads the sitemaps listed in a sitemap index (up to 50) instead of
+  returning the `.xml` files. One on another host is read only if that host's
+  `robots.txt` allows it.
+- `crawl` and `map` take at most 10,000 links from one page and skip URLs over
+  4,096 characters.
+- Library: `crawlWebsite` and `batchExtract` refuse a `concurrency` or `maxPages`
+  that is zero or not a number. Before, they returned an empty result.
+- Cookies are sent exactly as given (`abc==` used to go out as `abc%3D%3D`). A
+  value with `;` or a control character is refused.
+- Deep mode runs Chromium with its sandbox and site isolation on.
+- Docker: runs as an unprivileged user, on the same Bun version as CI.
+- The page cache keeps the pages of the two extractors apart.
+- `@modelcontextprotocol/sdk` 1.32.3.
 
 ### Fixed
 
+- SSE server: a malformed request such as `GET //` gets a 400 instead of ending
+  the process, and a port already in use is a clear message.
+- Pages that carry a CAPTCHA widget next to real content (a contact form with
+  reCAPTCHA) are read instead of being reported as an anti-bot block.
+- `gtm`, `intel` and `places`: a failed search is an error. Before, `gtm --out`
+  replaced the file with an empty one and exited 0, and `places` returned
+  `totalFound: 0`.
+- `places`: review counts such as `1.234` or `1,2 mil` are read in full.
+- Retries wait for `Retry-After` (up to 15 s), and a host without a DNS record or
+  an invalid request is not retried.
+- `maps`: a lead has the same fields and values from the daemon as from the
+  binary, extra reviews included.
+- SECURITY.md and the README say which commands send data to other services,
+  Jev included.
 - Disk: the page cache now drops expired pages whenever any process opens it
   (CLI, MCP server, v2 API, library). Before, only the MCP server pruned, so a
   CLI-only install kept every page it ever read past the 24 h TTL. A locked

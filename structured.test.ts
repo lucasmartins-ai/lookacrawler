@@ -64,6 +64,7 @@ describe("Structured & Metadata Extraction (extractor.ts)", () => {
           headline: ".main-title",
           authorName: ".byline",
           featureList: ".features li",
+          price: ".price",
         },
         includeMetadata: true,
       });
@@ -74,7 +75,13 @@ describe("Structured & Metadata Extraction (extractor.ts)", () => {
       expect(result.data?.headline).toBe("Sample Article Title");
       expect(result.data?.authorName).toBe("By Jane Doe");
       expect(result.data?.featureList).toEqual(["Feature 1", "Feature 2"]);
-      expect(result.markdown).toContain("First paragraph content");
+      // The tool promises that a selector with no match is left out, and the
+      // Markdown is only paid for when asked.
+      expect(Object.keys(result.data ?? {})).toEqual(["headline", "authorName", "featureList"]);
+      expect("markdown" in result).toBe(false);
+
+      const withMarkdown = await extractStructured({ url: "https://example.com/article", includeMarkdown: true });
+      expect(withMarkdown.markdown).toContain("First paragraph content");
     } finally {
       globalThis.fetch = originalFetch;
     }

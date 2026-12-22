@@ -1,10 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { searchPlaces, parseCoordinatesFromUrl } from "./places.js";
+import { searchPlaces, parseCoordinatesFromUrl, parseReviewCount } from "./places.js";
 
 describe("Places Discovery Module (places.ts)", () => {
   test("should reject empty or blank queries", async () => {
     await expect(searchPlaces({ query: "" })).rejects.toThrow("Search query cannot be empty");
     await expect(searchPlaces({ query: "   " })).rejects.toThrow("Search query cannot be empty");
+  });
+
+  test("a search that could not run is an error, not zero places", async () => {
+    await expect(searchPlaces({ query: "dentista", proxy: "not a proxy" })).rejects.toThrow();
+  });
+
+  test("review counts: K is a decimal multiplier, otherwise dots and commas group thousands", () => {
+    expect(parseReviewCount("1.2K")).toBe(1200);
+    expect(parseReviewCount("1,2K")).toBe(1200);
+    expect(parseReviewCount("12K")).toBe(12000);
+    expect(parseReviewCount("1,2 mil")).toBe(1200);
+    expect(parseReviewCount("1.234")).toBe(1234);
+    expect(parseReviewCount("1,234")).toBe(1234);
+    expect(parseReviewCount("58")).toBe(58);
+    expect(parseReviewCount("")).toBeUndefined();
   });
 
   test("should correctly parse coordinates from Google Maps URLs", () => {

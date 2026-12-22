@@ -2,6 +2,7 @@ import { dlopen, FFIType, CString, type Pointer } from "bun:ffi";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ImageMode, LinkFormat } from "./extractor.js";
+import { embeddedRustLibrary } from "./rust-extractor-embedded.js";
 
 const FFI_STATUS_OK = 0;
 
@@ -34,11 +35,13 @@ function libFileName(): string {
 function resolveLibraryPath(): string | null {
   const envPath = process.env.LOOKACRAWLER_RUST_LIB?.trim();
   if (envPath && existsSync(envPath)) return envPath;
+  if (embeddedRustLibrary) return embeddedRustLibrary;
 
+  // Release builds only: a debug build is slower than the TypeScript extractor
+  // (66 KB page: 217 ms against 110 ms; release 15 ms).
   const fileName = libFileName();
   const candidates = [
     join(import.meta.dir, "rust-extractor", "target", "release", fileName),
-    join(import.meta.dir, "rust-extractor", "target", "debug", fileName),
     join(import.meta.dir, "dist", fileName),
     join(dirname(process.execPath), fileName),
   ];
@@ -80,7 +83,10 @@ function getRustLib(): RustExtractorLib | null {
       },
     }) as unknown as RustExtractorLib;
     return cachedLib;
-  } catch {
+  } catch (err: any) {
+    // The TypeScript extractor takes over, but say so: a library built for another
+    // platform or a newer glibc would otherwise go unnoticed.
+    console.error(`lookacrawler: Rust extractor at ${libPath} did not load (${err?.message || err}); using the TypeScript extractor.`);
     cachedLib = null;
     return null;
   }
