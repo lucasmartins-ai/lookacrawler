@@ -28,7 +28,18 @@ export interface SearchPlacesResult {
 }
 
 /**
+ * "58", "1.234", "1,234", "1.2K" or "1,2 mil" as a number. A separator is a
+ * decimal point only in front of a multiplier; otherwise it groups thousands.
+ */
+export function parseReviewCount(raw: string): number | undefined {
+  const m = raw.trim().match(/^(\d[\d.,]*)\s*(k|mil)?$/i);
+  if (!m) return undefined;
+  return m[2] ? Math.round(parseFloat(m[1].replace(",", ".")) * 1000) : parseInt(m[1].replace(/[.,]/g, ""), 10);
+}
+
+/**
  * Search for local businesses and places on Google Maps, extracting structured entity data.
+ * Throws when the search could not run; an empty list means Maps had no results.
  */
 export async function searchPlaces(options: SearchPlacesOptions): Promise<SearchPlacesResult> {
   const { query, limit = 5, timeoutMs = 25000, proxy } = options;
@@ -147,12 +158,9 @@ export async function searchPlaces(options: SearchPlacesOptions): Promise<Search
       }
     }
   } catch (err: any) {
-    // If Playwright fails (e.g. offline/mocked), return empty result instead of crashing
-    return {
-      query,
-      totalFound: places.length,
-      places: places.slice(0, limit),
-    };
+    // Keep what was read before the failure. With nothing read, an empty list
+    // would say "no such business here" about a search that never happened.
+    if (places.length === 0) throw err;
   } finally {
     if (context) {
       await context.close().catch(() => {});
@@ -183,7 +191,7 @@ async function readCardMeta(
   index: number
 ): Promise<{ rating?: number; reviewCount?: number; category?: string; address?: string }> {
   try {
-    return await page.evaluate((i: number) => {
+    const { reviews, ...meta } = await page.evaluate((i: number) => {
       const anchors = Array.from(document.querySelectorAll('a[href*="/maps/place/"]'));
       const anchor = anchors[i] as HTMLElement | undefined;
       if (!anchor) return {};
@@ -204,17 +212,16 @@ async function readCardMeta(
         .filter(Boolean);
 
       let rating: number | undefined;
-      let reviewCount: number | undefined;
+      let reviews: string | undefined;
       let category: string | undefined;
       let address: string | undefined;
 
       for (const line of lines) {
         // "4.8(128)" or "4.8 (1.2K)"
-        const score = line.match(/^(\d+[.,]\d+)\s*\(([\d.,K]+)\)/);
+        const score = line.match(/^(\d+[.,]\d+)\s*\(([\d.,]+\s*(?:K|mil)?)\)/i);
         if (score && rating === undefined) {
           rating = parseFloat(score[1].replace(",", "."));
-          const raw = score[2].replace(/\./g, "");
-          reviewCount = /K$/i.test(raw) ? Math.round(parseFloat(raw) * 1000) : parseInt(raw, 10);
+          reviews = score[2];
           continue;
         }
         // "Dental clinic · 12 Cassey Bottom, Bristol" — the separator is a
@@ -242,11 +249,13 @@ async function readCardMeta(
 
       return {
         ...(rating !== undefined && !isNaN(rating) ? { rating } : {}),
-        ...(reviewCount !== undefined && !isNaN(reviewCount) ? { reviewCount } : {}),
+        ...(reviews ? { reviews } : {}),
         ...(category ? { category } : {}),
         ...(address ? { address } : {}),
       };
     }, index);
+    const reviewCount = reviews ? parseReviewCount(reviews) : undefined;
+    return { ...meta, ...(reviewCount !== undefined ? { reviewCount } : {}) };
   } catch {
     return {};
   }

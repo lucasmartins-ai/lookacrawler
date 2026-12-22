@@ -6,25 +6,50 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - uses: oven-sh/setup-bun@v2
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version: 1.4.5
     - name: Install dependencies
       run: bun install --frozen-lockfile
     - name: Type check
       run: bunx tsc --noEmit
-    - name: Run Tests
+    - name: Run tests with the TypeScript extractor
+      run: bun test --timeout 20000
+      env:
+        LOOKACRAWLER_DISABLE_RUST: "1"
+    - name: Build the Rust extractor
+      run: cargo build --release --locked --manifest-path rust-extractor/Cargo.toml
+    - name: Run tests with the Rust extractor
       run: bun test --timeout 20000
     - name: Build and smoke-test the linux-x64 binary
       run: |
         bun run build:linux-x64
-        mkdir -p "$RUNNER_TEMP/bin-smoke" && cd "$RUNNER_TEMP/bin-smoke"
-        "$GITHUB_WORKSPACE/dist/lookacrawler-linux-x64" --version
-        HOME="$RUNNER_TEMP/bin-smoke" "$GITHUB_WORKSPACE/dist/lookacrawler-linux-x64" init --dry-run
-        "$GITHUB_WORKSPACE/dist/lookacrawler-linux-x64" extract https://example.com | grep -q "documentation examples"
+        bash scripts/smoke-binary.sh dist/lookacrawler-linux-x64
 
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+    - run: cargo test --locked --manifest-path rust-extractor/Cargo.toml
+
+  maps-engine:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: google-maps-scraper
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: google-maps-scraper/go.mod
+        cache-dependency-path: google-maps-scraper/go.sum
+    - run: go vet ./...
+    - run: go test ./...

@@ -1,4 +1,4 @@
-import { autoStealthEnabled, fetchRawHtml, processHtmlToMarkdown, withEscalationHint, type LinkFormat, type ImageMode } from "./extractor.js";
+import { autoStealthEnabled, fetchRawHtml, fetchRawPage, processHtmlToMarkdown, withEscalationHint, type LinkFormat, type ImageMode } from "./extractor.js";
 import { getCachedPageEntry, setCachedPage, buildCacheKey } from "./cache.js";
 import { validateTargetUrl } from "./security.js";
 import { extractContacts, type ContactEvidence } from "./contacts.js";
@@ -79,14 +79,14 @@ type EnrichOptions = {
  * plain fetch is stopped by an anti-bot page and LOOKACRAWLER_AUTO_STEALTH is
  * on, mirroring extractFast.
  */
-async function fetchHomeHtml(url: string, mode: "fast" | "deep"): Promise<string> {
+async function fetchHome(url: string, mode: "fast" | "deep"): Promise<{ html: string; finalUrl: string }> {
   try {
-    return await fetchRawHtml(url, mode);
+    return await fetchRawPage(url, mode);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (mode === "fast" && /Anti-Bot protection|cloudflare|just a moment/i.test(message)) {
       if (!autoStealthEnabled()) throw withEscalationHint(error);
-      return fetchRawHtml(url, "deep", { maxRetries: 2 });
+      return fetchRawPage(url, "deep", { maxRetries: 2 });
     }
     throw error;
   }
@@ -252,11 +252,11 @@ export async function deepEnrichLead(
     // Raw html feeds contact extraction (and the markdown on a cache miss).
     // On a deep-mode cache hit skip the browser: extractContacts fetches the
     // home page itself with a plain request.
-    let rawHtml: string | undefined;
+    let home: Awaited<ReturnType<typeof fetchHome>> | undefined;
     let homeFetchedAt: string | undefined;
     if (!homeMarkdown || mode === "fast") {
       try {
-        rawHtml = await fetchHomeHtml(lead.web_site, mode);
+        home = await fetchHome(lead.web_site, mode);
         homeFetchedAt = new Date().toISOString();
         if (!homeMarkdown) markdownObservedAt = homeFetchedAt;
       } catch (fetchErr) {
@@ -265,11 +265,11 @@ export async function deepEnrichLead(
       }
     }
 
-    if (!homeMarkdown && rawHtml !== undefined) {
+    if (!homeMarkdown && home) {
       // Contacts come from the raw html below; a page the markdown pipeline
       // cannot convert must not cost us its emails and phones.
       try {
-        homeMarkdown = processHtmlToMarkdown(rawHtml, { url: lead.web_site, linkFormat, imageMode });
+        homeMarkdown = processHtmlToMarkdown(home.html, { url: home.finalUrl, linkFormat, imageMode });
         setCachedPage(cacheKey, homeMarkdown);
       } catch (convErr: any) {
         result.warnings = [`HTML could not be converted to markdown: ${convErr?.message}`];
@@ -287,7 +287,8 @@ export async function deepEnrichLead(
     try {
       contacts = await extractContacts({
         url: lead.web_site,
-        html: rawHtml,
+        html: home?.html,
+        htmlUrl: home?.finalUrl,
         observedAt: homeFetchedAt,
         deepScan: crawlContactPages,
         defaultRegion: region,

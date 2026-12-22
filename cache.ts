@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { isRustExtractorAvailable } from "./rust-extractor-bridge.js";
 
 /**
  * Local SQLite cache for scraped pages. Lives in the user cache dir
@@ -112,6 +113,8 @@ export function buildCacheKey(options: CacheKeyOptions): string {
     variant: options.variant || null,
     linkFormat: options.linkFormat || null,
     imageMode: options.imageMode || null,
+    // The two extractors format some pages differently, so neither reads the other's entries.
+    engine: isRustExtractorAvailable() ? "rust" : "ts",
   });
   return createHash("sha256").update(canonical).digest("hex");
 }

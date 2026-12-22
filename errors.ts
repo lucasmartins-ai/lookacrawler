@@ -28,7 +28,7 @@ const RULES: Array<[FailureStatus, RegExp]> = [
   ["parse_error", /^PDF could not be parsed/],
   ["dead_domain", /ENOTFOUND|Could not resolve|DNS lookup failed/i],
   ["blocked_private", /private or local hosts/i],
-  ["invalid_input", /Target URL is invalid|Only HTTP\/HTTPS|cannot contain credentials|Missing target URL/i],
+  ["invalid_input", /Target URL is invalid|Only HTTP\/HTTPS|cannot contain credentials|Missing target URL|^Invalid cookie name|not allowed in a cookie/i],
   ["timeout", /timed out|timeout/i],
   ["anti_bot", /Anti-Bot protection/i],
   ["connection_failed", /ECONNREFUSED|ECONNRESET|socket connection was closed|Connection to .* failed|socket hang up|EPIPE/i],

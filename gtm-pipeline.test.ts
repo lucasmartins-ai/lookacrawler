@@ -47,6 +47,17 @@ describe("gtm pipeline (offline)", () => {
     expect(b.domain).toBe("sem-site.surrogate");
   });
 
+  test("a failed Maps search is an error, not an empty lead list", async () => {
+    const failed = runGtmPipeline({
+      niche: "dentista",
+      discover: async () => ({ success: false, error: "'maps-leads' binary not found", data: [], total: 0 }),
+    });
+    await expect(failed).rejects.toThrow("'maps-leads' binary not found");
+    // An empty answer from a search that worked stays a result.
+    const empty = await runGtmPipeline({ niche: "dentista", discover: async () => ({ success: true, data: [], total: 0 }) });
+    expect(empty.items).toEqual([]);
+  });
+
   test("an English-speaking lead gets an English draft; --offer is used verbatim", () => {
     const lead = { title: "Bright Smile", emails: ["hi@bright.example"], socialLinks: {}, additionalPhones: [], decisionMakers: [], markdownSummary: "", estimatedTokens: 0, sourcePagesCrawled: [], enrichmentSuccess: true, evidence: [] };
     const d = draftOutreach(lead, { title: "Bright Smile", complete_address: { country: "GB", city: "Bristol" } }, { niche: "dentist", offer: "review-request texts" });

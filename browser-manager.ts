@@ -1,4 +1,4 @@
-import type { Browser } from "playwright";
+import type { Browser, LaunchOptions } from "playwright";
 import { realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
@@ -17,11 +17,9 @@ const browsers = new Map<string, Promise<Browser>>();
  */
 const STEALTH_ARGS = [
   "--disable-blink-features=AutomationControlled",
-  "--disable-features=IsolateOrigins,site-per-process,AutomationControlled",
   "--no-default-browser-check",
   "--disable-popup-blocking",
   "--no-first-run",
-  "--no-sandbox",
   "--disable-dev-shm-usage",
 ];
 
@@ -143,11 +141,7 @@ export async function getBrowser(proxy?: string): Promise<Browser> {
     // Another caller may have created it while we were evicting.
     const raced = browsers.get(key);
     if (raced) return raced;
-    const baseArgs: string[] = [
-      "--disable-blink-features=AutomationControlled",
-      "--disable-features=IsolateOrigins,site-per-process",
-    ];
-    browser = launchWithFallback(launchProxy, baseArgs)
+    browser = launchWithFallback(launchProxy)
       .then((b) => {
         b.on("disconnected", () => {
           if (browsers.get(key) === browser) {
@@ -209,25 +203,46 @@ async function importPlaywright(): Promise<typeof import("playwright")> {
   throw new Error(`playwright not found under ${dirs.join(" or ")}`);
 }
 
-/** Try real Chrome first; degrade to bundled Chromium if the channel is unavailable. */
-async function launchWithFallback(proxy: LaunchProxy | undefined, baseArgs: string[]): Promise<Browser> {
+class SandboxError extends Error {}
+
+/**
+ * Launch headless Chromium with its sandbox on (Playwright's default is off): the
+ * pages come from anywhere, and the sandbox is what holds a compromised renderer.
+ * Docker's default profile does not allow it, so the image sets
+ * LOOKACRAWLER_NO_SANDBOX=1 and runs as an unprivileged user instead.
+ */
+export async function launchChromium(options: LaunchOptions = {}): Promise<Browser> {
   const chromium = await loadChromium();
-  const launch = (extra: Record<string, unknown>) => {
-    const opts: any = {
-      headless: true,
-      args: [...new Set([...baseArgs, ...STEALTH_ARGS])],
-      ...(proxy ? { proxy } : {}),
-      ...extra,
-    };
-    return chromium.launch(opts);
-  };
+  const chromiumSandbox = !["1", "true"].includes(process.env.LOOKACRAWLER_NO_SANDBOX?.trim().toLowerCase() ?? "");
+  try {
+    return await chromium.launch({ headless: true, chromiumSandbox, ...options });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (chromiumSandbox && /no usable sandbox|without --no-sandbox|chromiumSandbox/i.test(message)) {
+      throw new SandboxError(
+        "Chromium could not start its sandbox on this system (common in containers, as root, and where unprivileged user namespaces are off). " +
+          "Installing Google Chrome usually fixes it on a desktop Linux; inside a container or VM you trust, set LOOKACRAWLER_NO_SANDBOX=1.",
+        { cause: err }
+      );
+    }
+    throw err;
+  }
+}
+
+/** Try real Chrome first; degrade to bundled Chromium if the channel is unavailable. */
+async function launchWithFallback(proxy: LaunchProxy | undefined): Promise<Browser> {
+  const launch = (extra: LaunchOptions) =>
+    launchChromium({ args: STEALTH_ARGS, ...(proxy ? { proxy } : {}), ...extra });
 
   try {
     // Prefer the installed Google Chrome (real fingerprint, best escape rate).
     return await launch({ channel: "chrome", timeout: 4000 });
-  } catch {
+  } catch (chromeError) {
     // Fall back to Playwright's bundled Chromium — still functional, more detectable.
-    return await launch({ timeout: 5000 });
+    return await launch({ timeout: 5000 }).catch((err) => {
+      // "Executable doesn't exist" would hide why the installed Chrome did not start.
+      throw chromeError instanceof SandboxError ? chromeError : err;
+    });
   }
 }
 

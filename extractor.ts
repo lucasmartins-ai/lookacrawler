@@ -7,6 +7,7 @@ import type { Browser, Page, Response as PlaywrightResponse } from "playwright";
 import {
   detectAntiBot,
   globalRateLimiter,
+  parseRetryAfter,
   retryWithBackoff,
   proxyPool,
   type AntiBotCheckResult,
@@ -62,8 +63,21 @@ export interface DeepExtractOptions {
   actions?: PageAction[];
 }
 
-const fastInFlight = new Map<string, Promise<string>>();
-const deepInFlight = new Map<string, Promise<string>>();
+/** A converted page and where it came from. */
+export interface ExtractedPage {
+  markdown: string;
+  /** URL after redirects: what the page's relative links resolve against. */
+  finalUrl: string;
+  /** The HTML the Markdown was made from; "" for PDFs. */
+  html: string;
+}
+
+const fastInFlight = new Map<string, Promise<ExtractedPage>>();
+const deepInFlight = new Map<string, Promise<ExtractedPage>>();
+
+/** Sent by the plain fetch and by the browser, so both look like the same client. */
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 function requestKey(options: FastExtractOptions | DeepExtractOptions): string {
   // JSON drops functions: a robots-guarded request must not share an unguarded one's result.
@@ -71,13 +85,24 @@ function requestKey(options: FastExtractOptions | DeepExtractOptions): string {
 }
 
 /**
- * Serialize cookie key-value map into Cookie header string
+ * Cookies as [name, value] pairs, values untouched: servers compare session
+ * cookies byte for byte, and percent-encoding "abc==" logged the caller out.
+ * Only what would break out of the header is refused. The error names the
+ * cookie, never its value.
  */
+function cookiePairs(cookies: Record<string, string> = {}): Array<[string, string]> {
+  return Object.entries(cookies).map(([name, value]) => {
+    if (!/^[^\s;=,\x00-\x1f\x7f]+$/.test(name)) throw new Error(`Invalid cookie name ${JSON.stringify(name)}`);
+    if (/[;\x00-\x1f\x7f]/.test(value)) throw new Error(`Cookie "${name}" has a character that is not allowed in a cookie (";" or a control character)`);
+    return [name, value];
+  });
+}
+
 function serializeCookies(cookies?: Record<string, string>): string | undefined {
-  if (!cookies || Object.keys(cookies).length === 0) return undefined;
-  return Object.entries(cookies)
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-    .join("; ");
+  const pairs = cookiePairs(cookies);
+  if (pairs.length === 0) return undefined;
+  // A header carries ASCII; anything else is the one case that still needs encoding.
+  return pairs.map(([k, v]) => `${k}=${v.replace(/[^\x20-\x7e]+/g, encodeURIComponent)}`).join("; ");
 }
 
 /** Headers that carry caller credentials and must not follow a cross-origin redirect. */
@@ -294,12 +319,9 @@ export async function fetchHtml(url: string, options: FetchOptions = {}): Promis
 export async function fetchDocument(url: string, options: FetchOptions = {}): Promise<FetchedDocument> {
   const { timeoutMs = 10000, headers = {}, cookies, proxy } = options;
   await validateTargetUrl(url);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   const requestHeaders: Record<string, string> = {
-    "User-Agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "User-Agent": USER_AGENT,
     Accept:
       "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7",
     "Accept-Language": "en-US,en;q=0.9",
@@ -311,6 +333,8 @@ export async function fetchDocument(url: string, options: FetchOptions = {}): Pr
     requestHeaders["Cookie"] = cookieHeader;
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     // Apply per-domain rate limiting
     await globalRateLimiter.throttle(url);
@@ -391,12 +415,12 @@ export async function fetchDocument(url: string, options: FetchOptions = {}): Pr
     const htmlText = isPdf ? "" : decodeHtml(bytes, contentType);
 
     const antiBotCheck: AntiBotCheckResult = detectAntiBot(response.status, options.scanChallenge === false ? "" : htmlText);
-    if (antiBotCheck.isBlocked) {
-      throw new Error(`Anti-Bot protection triggered: ${antiBotCheck.reason}`);
-    }
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    if (antiBotCheck.isBlocked || !response.ok) {
+      const message = antiBotCheck.isBlocked
+        ? `Anti-Bot protection triggered: ${antiBotCheck.reason}`
+        : `HTTP ${response.status}: ${response.statusText}`;
+      // retryWithBackoff waits this long before the next attempt.
+      throw Object.assign(new Error(message), { retryAfterMs: parseRetryAfter(response.headers.get("retry-after")) });
     }
 
     return { text: htmlText, bytes, contentType, url: currentUrl, status: response.status, headers: response.headers };
@@ -736,7 +760,12 @@ export function withEscalationHint(error: unknown): Error {
  * Execute Fast Extraction pipeline with retries:
  * Native Fetch -> Shared Token-Optimization Pipeline
  */
-export function extractFast(options: FastExtractOptions): Promise<string> {
+export async function extractFast(options: FastExtractOptions): Promise<string> {
+  return (await extractFastPage(options)).markdown;
+}
+
+/** extractFast, keeping the final URL and the HTML (the crawler reads its links there). */
+export function extractFastPage(options: FastExtractOptions): Promise<ExtractedPage> {
   const key = requestKey(options);
   const existing = fastInFlight.get(key);
   if (existing) return existing;
@@ -745,7 +774,7 @@ export function extractFast(options: FastExtractOptions): Promise<string> {
   return promise;
 }
 
-async function extractFastOnce(options: FastExtractOptions): Promise<string> {
+async function extractFastOnce(options: FastExtractOptions): Promise<ExtractedPage> {
   const { url, cssSelector, timeoutMs, headers, cookies, proxy, maxRetries = 3, linkFormat, imageMode, allowRedirect } = options;
 
   recordMetric("requests");
@@ -754,7 +783,8 @@ async function extractFastOnce(options: FastExtractOptions): Promise<string> {
     const result = await retryWithBackoff(
     async () => {
       const doc = await fetchDocument(url, { timeoutMs, headers, cookies, proxy, allowRedirect });
-      return documentToMarkdown(doc, { url, cssSelector, linkFormat, imageMode });
+      const finalUrl = doc.url ?? url;
+      return { markdown: await documentToMarkdown(doc, { url: finalUrl, cssSelector, linkFormat, imageMode }), finalUrl, html: doc.text };
     },
     { maxRetries }
   );
@@ -778,7 +808,7 @@ async function extractFastOnce(options: FastExtractOptions): Promise<string> {
     if (antiBot) {
       recordMetric("escalations");
       console.error(`[lookacrawler] fast blocked by anti-bot (${message.slice(0, 90)}); escalating to deep/stealth...`);
-      return extractDeep({
+      return extractDeepPage({
         url,
         cssSelector,
         timeoutMs,
@@ -882,11 +912,120 @@ async function assertSafeNavigation(page: Page, response: PlaywrightResponse | n
   await validateTargetUrl(page.url());
 }
 
+interface RenderOptions {
+  timeoutMs: number;
+  headers?: Record<string, string>;
+  cookies?: Record<string, string>;
+  proxy?: string;
+  /** Wait for this element instead of a quiet network. */
+  waitFor?: string;
+  actions?: PageAction[];
+}
+
+/**
+ * Load one URL in the browser and return its rendered HTML: one attempt, no
+ * retry and no metrics (the callers own those). Every deep fetch goes through
+ * here, so the request guard, the stealth patches and the bot-wall check
+ * cannot drift apart between commands.
+ */
+async function renderPage(url: string, options: RenderOptions): Promise<{ html: string; finalUrl: string }> {
+  const { timeoutMs, headers, cookies, proxy, waitFor, actions } = options;
+  let context: Awaited<ReturnType<Browser["newContext"]>> | null = null;
+  try {
+    await validateTargetUrl(url);
+    await globalRateLimiter.throttle(url);
+    const browser = await getBrowser(proxyPool.getProxy(proxy));
+
+    context = await browser.newContext({
+      // A service worker could fetch on the page's behalf outside the request guard.
+      serviceWorkers: "block",
+      // Mirrors LOOKACRAWLER_INSECURE_TLS: needed only behind a
+      // TLS-intercepting proxy, never by default.
+      ...(process.env.LOOKACRAWLER_INSECURE_TLS === "true" ? { ignoreHTTPSErrors: true } : {}),
+      userAgent: headers?.["User-Agent"] || USER_AGENT,
+      viewport: { width: 1920, height: 1080 },
+      locale: "en-US",
+      timezoneId: "Europe/London",
+    });
+
+    // Stealth: patch the JS fingerprint before any page script runs, so
+    // Cloudflare sees a "human-like" surface instead of a headless one.
+    await context.addInitScript(getStealthInit());
+
+    const pairs = cookiePairs(cookies);
+    if (pairs.length > 0) {
+      const domain = new URL(url).hostname;
+      await context.addCookies(pairs.map(([name, value]) => ({ name, value, domain, path: "/" })));
+    }
+
+    const page = await context.newPage();
+    await installRequestGuard(page, url, headers);
+
+    const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+    await assertSafeNavigation(page, response);
+
+    const settleMs = Math.min(timeoutMs, 3000);
+    if (waitFor) {
+      await page.locator(waitFor).first().waitFor({ state: "attached", timeout: settleMs }).catch(() => {});
+    } else {
+      await page.waitForLoadState("networkidle", { timeout: settleMs }).catch(() => {});
+    }
+    if (actions?.length) await runPageActions(page, actions);
+
+    // Scripts and actions can navigate after goto: check where the page is now.
+    const finalUrl = page.url();
+    await validateTargetUrl(finalUrl);
+    const html = await page.content();
+    const antiBotCheck = detectAntiBot(response ? response.status() : 200, html);
+    if (antiBotCheck.isBlocked) {
+      throw new Error(`Anti-Bot protection triggered in deep crawl: ${antiBotCheck.reason}`);
+    }
+    return { html, finalUrl };
+  } finally {
+    await context?.close().catch(() => {});
+  }
+}
+
+/** Pre-extraction automation (cookie consent, load more, scrolling). A failed step is skipped. */
+async function runPageActions(page: Page, actions: PageAction[]): Promise<void> {
+  // Bounded so one request cannot hold a browser context indefinitely
+  // (the MCP schema enforces the same caps; this covers library callers).
+  const deadline = Date.now() + ACTIONS_TOTAL_MS;
+  for (const act of actions.slice(0, MAX_ACTIONS)) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    const stepMs = Math.min(3000, left);
+    try {
+      if (act.type === "click" && act.selector) {
+        await page.waitForSelector(act.selector, { timeout: Math.min(act.timeoutMs || 3000, stepMs) }).catch(() => {});
+        await page.click(act.selector, { timeout: stepMs }).catch(() => {});
+      } else if (act.type === "scroll") {
+        const px = Math.min(Math.max(act.pixels ?? 800, 0), 20000);
+        const dy = act.direction === "up" ? -px : px;
+        await page.evaluate((y) => window.scrollBy({ top: y, behavior: "smooth" }), dy);
+        await page.waitForTimeout(Math.min(400, left));
+      } else if (act.type === "wait" && act.milliseconds) {
+        await page.waitForTimeout(Math.min(act.milliseconds, 10000, left));
+      } else if (act.type === "fill" && act.selector) {
+        await page.waitForSelector(act.selector, { timeout: stepMs }).catch(() => {});
+        await page.fill(act.selector, act.value || "", { timeout: stepMs }).catch(() => {});
+      }
+    } catch {
+      /* non-critical action failure */
+    }
+  }
+}
+
 /**
  * Execute Deep Extraction pipeline (Playwright Chromium Engine with Stealth & Proxy):
  * Headless Browser -> Request Interception (Resource Blocking) -> DOM Rendering -> Anti-Bot check -> Token Pipeline
  */
-export function extractDeep(options: DeepExtractOptions): Promise<string> {
+export async function extractDeep(options: DeepExtractOptions): Promise<string> {
+  return (await extractDeepPage(options)).markdown;
+}
+
+/** extractDeep, keeping the final URL and the rendered HTML. */
+export function extractDeepPage(options: DeepExtractOptions): Promise<ExtractedPage> {
   const key = requestKey(options);
   const existing = deepInFlight.get(key);
   if (existing) return existing;
@@ -895,19 +1034,8 @@ export function extractDeep(options: DeepExtractOptions): Promise<string> {
   return promise;
 }
 
-async function extractDeepOnce(options: DeepExtractOptions): Promise<string> {
-  const {
-    url,
-    cssSelector,
-    timeoutMs = 15000,
-    headers,
-    cookies,
-    proxy,
-    maxRetries = 3,
-    linkFormat,
-    imageMode,
-    actions,
-  } = options;
+async function extractDeepOnce(options: DeepExtractOptions): Promise<ExtractedPage> {
+  const { url, cssSelector, timeoutMs = 15000, headers, cookies, proxy, maxRetries = 3, linkFormat, imageMode, actions } = options;
 
   recordMetric("requests");
   const startedAt = Date.now();
@@ -915,100 +1043,9 @@ async function extractDeepOnce(options: DeepExtractOptions): Promise<string> {
   try {
     const result = await retryWithBackoff(
       async () => {
-        let context: Awaited<ReturnType<Browser["newContext"]>> | null = null;
-
-        try {
-          await validateTargetUrl(url);
-          await globalRateLimiter.throttle(url);
-          const browser = await getBrowser(proxyPool.getProxy(proxy));
-
-          context = await browser.newContext({
-            // A service worker could fetch on the page's behalf outside the request guard.
-            serviceWorkers: "block",
-            // Mirrors LOOKACRAWLER_INSECURE_TLS: needed only behind a
-            // TLS-intercepting proxy, never by default.
-            ...(process.env.LOOKACRAWLER_INSECURE_TLS === "true" ? { ignoreHTTPSErrors: true } : {}),
-            userAgent:
-              headers?.["User-Agent"] ||
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            viewport: { width: 1920, height: 1080 },
-            locale: "en-US",
-            timezoneId: "Europe/London",
-          });
-
-          // Install stealth script to spoof fingerprint before any page script executes
-          await context.addInitScript(getStealthInit());
-
-          if (cookies && Object.keys(cookies).length > 0) {
-            const parsedUrl = new URL(url);
-            const playwrightCookies = Object.entries(cookies).map(([name, value]) => ({
-              name,
-              value,
-              domain: parsedUrl.hostname,
-              path: "/",
-            }));
-            await context.addCookies(playwrightCookies);
-          }
-
-          const page = await context.newPage();
-
-          await installRequestGuard(page, url, headers);
-
-          const response = await page.goto(url, {
-            waitUntil: "domcontentloaded",
-            timeout: timeoutMs,
-          });
-          await assertSafeNavigation(page, response);
-
-          if (cssSelector) {
-            await page.locator(cssSelector).first().waitFor({ state: "attached", timeout: Math.min(timeoutMs, 3000) }).catch(() => {});
-          } else {
-            await page.waitForLoadState("networkidle", { timeout: Math.min(timeoutMs, 3000) }).catch(() => {});
-          }
-
-          // Execute pre-crawl automation actions if defined (e.g. cookie consent, load more, scrolling)
-          if (actions && actions.length > 0) {
-            // Bounded so one request cannot hold a browser context indefinitely
-            // (the MCP schema enforces the same caps; this covers library callers).
-            const deadline = Date.now() + ACTIONS_TOTAL_MS;
-            for (const act of actions.slice(0, MAX_ACTIONS)) {
-              const left = deadline - Date.now();
-              if (left <= 0) break;
-              const stepMs = Math.min(3000, left);
-              try {
-                if (act.type === "click" && act.selector) {
-                  await page.waitForSelector(act.selector, { timeout: Math.min(act.timeoutMs || 3000, stepMs) }).catch(() => {});
-                  await page.click(act.selector, { timeout: stepMs }).catch(() => {});
-                } else if (act.type === "scroll") {
-                  const px = Math.min(Math.max(act.pixels ?? 800, 0), 20000);
-                  const dy = act.direction === "up" ? -px : px;
-                  await page.evaluate((y) => window.scrollBy({ top: y, behavior: "smooth" }), dy);
-                  await page.waitForTimeout(Math.min(400, left));
-                } else if (act.type === "wait" && act.milliseconds) {
-                  await page.waitForTimeout(Math.min(act.milliseconds, 10000, left));
-                } else if (act.type === "fill" && act.selector) {
-                  await page.waitForSelector(act.selector, { timeout: stepMs }).catch(() => {});
-                  await page.fill(act.selector, act.value || "", { timeout: stepMs }).catch(() => {});
-                }
-              } catch {
-                /* non-critical action failure */
-              }
-            }
-          }
-
-          const renderedHtml = await page.content();
-          const status = response ? response.status() : 200;
-
-          const antiBotCheck = detectAntiBot(status, renderedHtml);
-          if (antiBotCheck.isBlocked) {
-            throw new Error(`Anti-Bot protection triggered in deep crawl: ${antiBotCheck.reason}`);
-          }
-
-          recordMetric("bytesFetched", Buffer.byteLength(renderedHtml, "utf8"));
-          return processHtmlToMarkdown(renderedHtml, { url, cssSelector, linkFormat, imageMode });
-        } finally {
-          await context?.close().catch(() => {});
-        }
+        const { html, finalUrl } = await renderPage(url, { timeoutMs, headers, cookies, proxy, waitFor: cssSelector, actions });
+        recordMetric("bytesFetched", Buffer.byteLength(html, "utf8"));
+        return { markdown: processHtmlToMarkdown(html, { url: finalUrl, cssSelector, linkFormat, imageMode }), finalUrl, html };
       },
       { maxRetries }
     );
@@ -1043,6 +1080,9 @@ export interface StructuredExtractOptions {
   mode?: "fast" | "deep";
   schema?: Record<string, string>;
   includeMetadata?: boolean;
+  /** Also return the page as Markdown. Off by default: it can be far larger than the fields asked for. */
+  includeMarkdown?: boolean;
+  /** Scopes the Markdown; schema selectors always see the whole page. */
   cssSelector?: string;
   timeoutMs?: number;
   headers?: Record<string, string>;
@@ -1054,8 +1094,10 @@ export interface StructuredExtractOptions {
 export interface StructuredExtractResult {
   url: string;
   metadata?: PageMetadata;
+  /** Schema fields whose selector matched something; the others are left out. */
   data?: Record<string, string | string[]>;
-  markdown: string;
+  /** Only with `includeMarkdown`. */
+  markdown?: string;
 }
 
 export interface BatchExtractOptions {
@@ -1170,87 +1212,34 @@ function extractMetadataFromDocument(document: Document): PageMetadata {
   };
 }
 
-/**
- * Helper to fetch raw HTML depending on mode ("fast" vs "deep")
- */
-export async function fetchRawHtml(
+interface RawFetchOptions {
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+  cookies?: Record<string, string>;
+  proxy?: string;
+  maxRetries?: number;
+}
+
+/** Raw HTML of a page and its URL after redirects ("fast": plain fetch, "deep": rendered in the browser). */
+export async function fetchRawPage(
   url: string,
   mode: "fast" | "deep" = "fast",
-  options: {
-    timeoutMs?: number;
-    headers?: Record<string, string>;
-    cookies?: Record<string, string>;
-    proxy?: string;
-    maxRetries?: number;
-  } = {}
-): Promise<string> {
-  if (mode === "deep") {
-    const { timeoutMs = 15000, headers, cookies, proxy, maxRetries = 3 } = options;
-    return retryWithBackoff(
-      async () => {
-        let context: Awaited<ReturnType<Browser["newContext"]>> | null = null;
-        try {
-          await validateTargetUrl(url);
-          await globalRateLimiter.throttle(url);
-          const browser = await getBrowser(proxyPool.getProxy(proxy));
-          context = await browser.newContext({
-            // A service worker could fetch on the page's behalf outside the request guard.
-            serviceWorkers: "block",
-            // Mirrors LOOKACRAWLER_INSECURE_TLS: needed only behind a
-            // TLS-intercepting proxy, never by default.
-            ...(process.env.LOOKACRAWLER_INSECURE_TLS === "true" ? { ignoreHTTPSErrors: true } : {}),
-            userAgent:
-              headers?.["User-Agent"] ||
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            viewport: { width: 1920, height: 1080 },
-            locale: "en-US",
-            timezoneId: "Europe/London",
-          });
+  options: RawFetchOptions = {}
+): Promise<{ html: string; finalUrl: string }> {
+  const { timeoutMs, headers, cookies, proxy, maxRetries = 3 } = options;
+  return retryWithBackoff(
+    async () => {
+      if (mode === "deep") return renderPage(url, { timeoutMs: timeoutMs ?? 15000, headers, cookies, proxy });
+      const doc = await fetchDocument(url, { timeoutMs, headers, cookies, proxy });
+      return { html: doc.text, finalUrl: doc.url ?? url };
+    },
+    { maxRetries }
+  );
+}
 
-          // Stealth: patch the JS fingerprint before any page script runs, so
-          // Cloudflare sees a "human-like" surface instead of a headless one.
-          await context.addInitScript(getStealthInit());
-          if (cookies && Object.keys(cookies).length > 0) {
-            const parsedUrl = new URL(url);
-            const playwrightCookies = Object.entries(cookies).map(([name, value]) => ({
-              name,
-              value,
-              domain: parsedUrl.hostname,
-              path: "/",
-            }));
-            await context.addCookies(playwrightCookies);
-          }
-          const page = await context.newPage();
-          await installRequestGuard(page, url, headers);
-          const response = await page.goto(url, {
-            waitUntil: "domcontentloaded",
-            timeout: timeoutMs,
-          });
-          await assertSafeNavigation(page, response);
-          await page.waitForLoadState("networkidle", { timeout: Math.min(timeoutMs, 3000) }).catch(() => {});
-          await validateTargetUrl(page.url());
-          const renderedHtml = await page.content();
-          const status = response ? response.status() : 200;
-          const antiBotCheck = detectAntiBot(status, renderedHtml);
-          if (antiBotCheck.isBlocked) {
-            throw new Error(`Anti-Bot protection triggered in deep crawl: ${antiBotCheck.reason}`);
-          }
-          return renderedHtml;
-        } finally {
-          await context?.close().catch(() => {});
-        }
-      },
-      { maxRetries }
-    );
-  } else {
-    const { timeoutMs, headers, cookies, proxy, maxRetries = 3 } = options;
-    return retryWithBackoff(
-      async () => {
-        return fetchHtml(url, { timeoutMs, headers, cookies, proxy });
-      },
-      { maxRetries }
-    );
-  }
+/** fetchRawPage for callers that only need the HTML. */
+export async function fetchRawHtml(url: string, mode: "fast" | "deep" = "fast", options: RawFetchOptions = {}): Promise<string> {
+  return (await fetchRawPage(url, mode, options)).html;
 }
 
 /**
@@ -1264,6 +1253,7 @@ export async function extractStructured(
     mode = "fast",
     schema,
     includeMetadata = true,
+    includeMarkdown = false,
     cssSelector,
     timeoutMs,
     headers,
@@ -1272,7 +1262,7 @@ export async function extractStructured(
     maxRetries = 3,
   } = options;
 
-  const rawHtml = await fetchRawHtml(url, mode, {
+  const { html: rawHtml, finalUrl } = await fetchRawPage(url, mode, {
     timeoutMs,
     headers,
     cookies,
@@ -1283,7 +1273,7 @@ export async function extractStructured(
   // jsdom stays for caller-supplied schema selectors (its selector engine is the
   // reference); loaded lazily so the extract path never pays for it.
   const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM(rawHtml, { url });
+  const dom = new JSDOM(rawHtml, { url: finalUrl });
   const document = dom.window.document;
   const metadata = includeMetadata ? extractMetadataFromDocument(document) : undefined;
 
@@ -1315,23 +1305,19 @@ export async function extractStructured(
         return el.textContent?.trim() || "";
       };
 
-      if (elements.length === 0) {
-        data[key] = "";
-      } else if (elements.length === 1) {
+      if (elements.length === 1) {
         data[key] = getVal(elements[0]);
-      } else {
+      } else if (elements.length > 1) {
         data[key] = elements.map(getVal).filter(Boolean);
       }
     }
   }
 
-  const markdown = processHtmlToMarkdown(rawHtml, { url, cssSelector });
-
   return {
     url,
     metadata,
     data,
-    markdown,
+    ...(includeMarkdown ? { markdown: processHtmlToMarkdown(rawHtml, { url: finalUrl, cssSelector }) } : {}),
   };
 }
 
@@ -1353,6 +1339,8 @@ export async function batchExtract(
     maxRetries = 3,
   } = options;
 
+  // Zero or NaN would start no worker and report a batch of empty results.
+  if (!(concurrency >= 1)) throw new Error("concurrency must be 1 or more");
   const results: BatchItemResult[] = new Array(urls.length);
   const queue = urls.map((url, index) => ({ url, index }));
 
